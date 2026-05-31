@@ -1,12 +1,75 @@
-# TRAINBOARD 128x32 Video Format
+# TRAINBOARD Media Format
 
-Use a simple raw frame stream first. It is easier to decode than GIF/MP4 and it keeps the ESP32-S3 workload predictable while audio is playing.
+TRAINBOARD runtime scans the SD card root folders:
 
-## File Layout
+```text
+/
+  example.mp3
+  videos/
+    video.mjpg
+  images/
+    image_001.jpg
+    image_002.png
+```
 
-Extension: `.tbv`
+## Images
+
+Image mode supports:
+
+```text
+/images/*.jpg
+/images/*.jpeg
+/images/*.png
+/images/*.565
+/images/*.rgb565
+/images/*.tbv
+```
+
+JPG and PNG files must already be `128x32`. Raw image files are RGB565 little-endian:
+
+```text
+128 * 32 * 2 = 8192 bytes
+left-to-right, top-to-bottom
+```
+
+For `.tbv` in image mode, only the first frame is shown.
+
+## Videos
+
+Video mode supports:
+
+```text
+/videos/*.mjpg
+/videos/*.mjpeg
+/videos/*.tbv
+```
+
+MJPG is the default format. It stores each frame as one JPEG image. This keeps SD bandwidth much lower than raw RGB565 while still being simple to decode on ESP32-S3.
+
+### MJPG Layout
 
 Header, 32 bytes:
+
+| Offset | Size | Name | Value |
+| --- | ---: | --- | --- |
+| 0 | 4 | magic | `MJPG` |
+| 4 | 2 | width | `128`, little-endian |
+| 6 | 2 | height | `32`, little-endian |
+| 8 | 2 | fps | `50`, little-endian |
+| 10 | 2 | format | `0 = JPEG frame stream` |
+| 12 | 4 | frame_count | little-endian |
+| 16 | 16 | reserved | zero |
+
+Frame payload repeats:
+
+```text
+uint32_le jpeg_size
+uint8[jpeg_size] jpeg_data
+```
+
+### TBV Layout
+
+TBV is still supported as raw RGB565 video:
 
 | Offset | Size | Name | Value |
 | --- | ---: | --- | --- |
@@ -15,63 +78,44 @@ Header, 32 bytes:
 | 6 | 2 | height | `32`, little-endian |
 | 8 | 2 | fps | `50`, little-endian |
 | 10 | 2 | format | `0 = RGB565_LE` |
-| 12 | 4 | frame_count | little-endian, `0` means stream until EOF |
+| 12 | 4 | frame_count | little-endian |
 | 16 | 16 | reserved | zero |
 
-Frame payload:
+Each frame is:
 
 ```text
-frame_size = 128 * 32 * 2 = 8192 bytes
-byte order = RGB565 little-endian
-frame order = left-to-right, top-to-bottom
+128 * 32 * 2 = 8192 bytes
+RGB565 little-endian
 ```
 
-At 50 FPS this is:
+At 50 FPS raw TBV needs:
 
 ```text
 8192 * 50 = 409600 B/s
 ```
 
-Your 4-bit SD read test is already several MB/s, so this is realistic if frames are read in large chunks and copied to the matrix at a fixed cadence.
-
-## Suggested SD Files
-
-```text
-/video.tbv
-/example.mp3
-```
-
-Keep audio and video as separate files at first. Sync by frame time, not by blocking on either decoder.
-
 ## FFmpeg Conversion
 
-Raw RGB565 frames:
+Default MJPG video plus MP3 audio:
 
 ```powershell
-ffmpeg -i input.mp4 -vf "scale=128:32:flags=lanczos,fps=50" -pix_fmt rgb565le -f rawvideo video.raw
+.\utils\make_tbv.ps1 -Input .\input.mp4 -VideoOut .\example_sd\videos\video.mjpg -AudioOut .\example_sd\example.mp3
 ```
 
-Then prepend the 32-byte `TBV1` header and save as `video.tbv`.
+Higher JPEG quality uses a smaller `-JpegQuality` value:
 
-## Runtime Strategy
-
-Use two buffers in PSRAM:
-
-```text
-audio ring: 1 MB PCM ring
-video ring: 8 to 32 frames, 64 KB to 256 KB
+```powershell
+.\utils\make_tbv.ps1 -Input .\input.mp4 -VideoOut .\example_sd\videos\video.mjpg -JpegQuality 4
 ```
 
-Read video from SD in chunks of whole frames, for example 64 KB = 8 frames. The display loop should only consume the next already-loaded frame every 20 ms. It should not block on SD reads.
+Generate legacy raw TBV:
 
-## Later Compression Option
-
-If raw TBV is too large, add frame types:
-
-```text
-0 = full RGB565 frame
-1 = RLE RGB565 frame
-2 = skip/repeat previous frame
+```powershell
+.\utils\make_tbv.ps1 -Input .\input.mp4 -Format tbv -VideoOut .\example_sd\videos\video.tbv
 ```
 
-Do not start with compression while audio timing is still being validated.
+Generate an image:
+
+```powershell
+ffmpeg -y -i input.png -vf "scale=128:32:flags=lanczos" .\example_sd\images\image_001.jpg
+```

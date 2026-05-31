@@ -1,6 +1,6 @@
 #include <Arduino.h>
 
-#include "trainboard_app.h"
+#include "app.h"
 
 void setup()
 {

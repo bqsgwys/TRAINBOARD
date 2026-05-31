@@ -1,13 +1,51 @@
-#include "trainboard_context.h"
+#define MINIMP3_IMPLEMENTATION
+#include <minimp3.h>
+
+#include "../../../../include/trainboard_pins.h"
+#include "../common/task_config.h"
+#include "../common/utils.h"
+#include "../log/log.h"
+#include "audio.h"
 
 namespace TrainBoardAppInternal {
 
+uint8_t audioReadBuffer[kAudioReadBytes];
+uint8_t sdReadBuffer[kSdReadBytes];
+int16_t monoExpandBuffer[kAudioReadBytes];
+mp3d_sample_t mp3PcmBuffer[MINIMP3_MAX_SAMPLES_PER_FRAME];
+mp3dec_t mp3ProbeDecoder;
+mp3dec_t mp3StreamDecoder;
+mp3dec_frame_info_t mp3FrameInfo;
+uint8_t* audioRing = nullptr;
+uint8_t* mp3InputBuffer = nullptr;
+size_t ringRead = 0;
+size_t ringWrite = 0;
+size_t ringUsed = 0;
+portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
+WavInfo wav;
+uint16_t audioChannels = 0;
+uint32_t audioSampleRate = 0;
+bool audioReady = false;
+volatile bool audioOutputEnabled = false;
+bool i2sInstalled = false;
+TaskHandle_t audioTaskHandle = nullptr;
+TaskHandle_t sdTaskHandle = nullptr;
+TaskHandle_t logTaskHandle = nullptr;
+volatile uint32_t audioUnderflows = 0;
+volatile uint32_t sdReadRetries = 0;
+volatile uint32_t sdBytesTotal = 0;
+volatile uint32_t audioBytesTotal = 0;
+volatile uint32_t beepSamplesRemaining = 0;
+volatile uint32_t beepHalfPeriodSamples = 80;
+volatile uint32_t beepEvents = 0;
+
 void startBeep(uint16_t frequencyHz)
 {
-    if (!audioReady || audioSampleRate == 0) {
-        Serial.printf("[BEEP] skipped freq=%u audioReady=%d rate=%lu\r\n",
+    if (!audioReady || !audioOutputEnabled || audioSampleRate == 0) {
+        Serial.printf("[BEEP] skipped freq=%u audioReady=%d output=%d rate=%lu\r\n",
                       frequencyHz,
                       audioReady,
+                      audioOutputEnabled,
                       static_cast<unsigned long>(audioSampleRate));
         return;
     }
@@ -215,6 +253,173 @@ void ringReset()
     ringWrite = 0;
     ringUsed = 0;
     portEXIT_CRITICAL(&ringMux);
+}
+
+void toggleAudioOutput()
+{
+    audioOutputEnabled = !audioOutputEnabled;
+    if (!audioOutputEnabled) {
+        beepSamplesRemaining = 0;
+        ringReset();
+    } else {
+        startBeep(1000);
+    }
+    Serial.printf("[AUDIO] output %s\r\n", audioOutputEnabled ? "ON" : "OFF");
+}
+
+void audioSetup(bool sdReady)
+{
+    bool audioPrepared = false;
+    if (kAudioEnabled) {
+        if (sdReady) {
+            audioPrepared = kUseMp3Audio ? prepareMp3Buffer() : prepareWavBuffer();
+        }
+        if (audioPrepared) {
+            audioReady = initAudio(audioSampleRate);
+        } else {
+            audioSampleRate = 44100;
+            audioChannels = 1;
+            if (allocateAudioRing()) {
+                audioReady = initAudio(audioSampleRate);
+                Serial.println("[AUDIO] no media audio, beep-only mode");
+            }
+        }
+    } else {
+        audioReady = false;
+        Serial.println("[AUDIO] disabled");
+    }
+
+    audioStartTasks(audioPrepared);
+}
+
+void audioStartTasks(bool audioPrepared)
+{
+    const BaseType_t logCreated = xTaskCreate(logTask,
+                                             "log",
+                                             4096,
+                                             nullptr,
+                                             kPriorityLog,
+                                             &logTaskHandle);
+    if (logCreated != pdPASS) {
+        logTaskHandle = nullptr;
+        Serial.println("[LOG] task create failed");
+    }
+
+    if (!audioReady) {
+        return;
+    }
+
+    if (audioPrepared) {
+        const BaseType_t created = xTaskCreate(kUseMp3Audio ? mp3DecodeTask : sdReadTask,
+                                              kUseMp3Audio ? "mp3_audio" : "sd_audio",
+                                              kUseMp3Audio ? 32768 : 8192,
+                                              nullptr,
+                                              kPriorityAudioDecode,
+                                              &sdTaskHandle);
+        if (created != pdPASS) {
+            sdTaskHandle = nullptr;
+            Serial.println("[AUDIO] decode task create failed");
+        }
+    }
+
+    const BaseType_t audioCreated = xTaskCreatePinnedToCore(audioTask,
+                                                            "audio_i2s",
+                                                            8192,
+                                                            nullptr,
+                                                            kPriorityRealtime,
+                                                            &audioTaskHandle,
+                                                            kCoreAudio);
+    if (audioCreated != pdPASS) {
+        audioTaskHandle = nullptr;
+        Serial.println("[AUDIO] i2s task create failed");
+    }
+}
+
+void logTask(void*)
+{
+    while (true) {
+        audioRunStats();
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+void audioRunStats()
+{
+    static uint32_t lastAudioStat = 0;
+    static uint32_t lastSdBytes = 0;
+    static uint32_t lastAudioBytes = 0;
+    const uint32_t now = millis();
+
+    if (!audioReady || now - lastAudioStat < 2000) {
+        return;
+    }
+
+    const uint32_t elapsed = now - lastAudioStat;
+    lastAudioStat = now;
+    const uint32_t sdBytes = sdBytesTotal;
+    const uint32_t audioBytes = audioBytesTotal;
+    const uint32_t sdRate = (sdBytes - lastSdBytes) * 1000UL / elapsed;
+    const uint32_t audioRate = (audioBytes - lastAudioBytes) * 1000UL / elapsed;
+    lastSdBytes = sdBytes;
+    lastAudioBytes = audioBytes;
+    Serial.printf("[AUDIO] port=%d buffer=%u/%u underflow=%lu sd_retry=%lu sd=%luB/s audio=%luB/s\r\n",
+                  static_cast<int>(kAudioPort),
+                  static_cast<unsigned>(ringUsedBytes()),
+                  static_cast<unsigned>(kAudioRingBytes),
+                  static_cast<unsigned long>(audioUnderflows),
+                  static_cast<unsigned long>(sdReadRetries),
+                  static_cast<unsigned long>(sdRate),
+                  static_cast<unsigned long>(audioRate));
+}
+
+void audioTask(void*)
+{
+    while (true) {
+        if (!audioReady || !audioRing) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        if (!audioOutputEnabled) {
+            memset(audioReadBuffer, 0, kAudioReadBytes);
+            size_t bytesWritten = 0;
+            i2s_write(kAudioPort, audioReadBuffer, kAudioReadBytes, &bytesWritten, portMAX_DELAY);
+            continue;
+        }
+
+        const size_t bytesRead = ringReadBytes(audioReadBuffer, kAudioReadBytes);
+        audioBytesTotal += static_cast<uint32_t>(bytesRead);
+        if (bytesRead == 0) {
+            ++audioUnderflows;
+            memset(audioReadBuffer, 0, kAudioReadBytes);
+        } else if (bytesRead < kAudioReadBytes) {
+            ++audioUnderflows;
+            memset(audioReadBuffer + bytesRead, 0, kAudioReadBytes - bytesRead);
+        }
+        const size_t playBytes = kAudioReadBytes;
+
+        size_t bytesWritten = 0;
+        const bool playingBeep = beepSamplesRemaining > 0;
+        if (playingBeep) {
+            fillBeep(audioReadBuffer, playBytes);
+        }
+
+        if (audioChannels == 2 && !playingBeep) {
+            i2s_write(kAudioPort, audioReadBuffer, playBytes, &bytesWritten, portMAX_DELAY);
+        } else {
+            const size_t samples = playBytes / sizeof(int16_t);
+            const int16_t* in = reinterpret_cast<const int16_t*>(audioReadBuffer);
+            for (size_t i = 0; i < samples; ++i) {
+                monoExpandBuffer[i * 2 + 0] = in[i];
+                monoExpandBuffer[i * 2 + 1] = in[i];
+            }
+            i2s_write(kAudioPort,
+                      monoExpandBuffer,
+                      samples * 2 * sizeof(int16_t),
+                      &bytesWritten,
+                      portMAX_DELAY);
+        }
+    }
 }
 
 bool prepareWavBuffer()
