@@ -88,6 +88,27 @@ bool VideoPlayer::Get(ModuleParam param, int32_t& value) const
     return false;
 }
 
+bool VideoPlayer::setIndex(size_t index)
+{
+    if (fileCount_ == 0) {
+        return false;
+    }
+    const size_t normalized = index % fileCount_;
+    if (active_) {
+        return open(normalized);
+    }
+    index_ = normalized;
+    return true;
+}
+
+void VideoPlayer::setFrameIndex(uint32_t frame)
+{
+    resumeFrame_ = frame;
+    if (active_ && file_) {
+        seekFrame(frame);
+    }
+}
+
 void VideoPlayer::taskEntry(void* context)
 {
     auto* self = static_cast<VideoPlayer*>(context);
@@ -236,6 +257,7 @@ bool VideoPlayer::open(size_t index)
     }
     lastFrameAt_ = millis();
     psBuffer.mediaRingReset();
+    seekFrame(resumeFrame_);
     readEof_ = false;
     readActive_ = psBuffer.mediaRingReady() && psBuffer.mediaScratch() != nullptr;
     Serial.printf("[VIDEO] %s type=%s fps=%u frames=%lu\r\n",
@@ -244,6 +266,54 @@ bool VideoPlayer::open(size_t index)
                   currentVideo_.fps,
                   static_cast<unsigned long>(currentVideo_.frameCount));
     return true;
+}
+
+bool VideoPlayer::seekFrame(uint32_t frame)
+{
+    if (!file_ || currentVideo_.fps == 0) {
+        return false;
+    }
+
+    uint32_t target = frame;
+    if (currentVideo_.frameCount > 0) {
+        target %= currentVideo_.frameCount;
+    }
+    if (target == 0) {
+        frame_ = 0;
+        return true;
+    }
+
+    bool ok = false;
+    if (xSemaphoreTake(fileMutex_, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        if (format_ == VideoFormat::Tbv) {
+            const uint32_t offset = kVideoHeaderBytes + target * kFrameBytes;
+            ok = file_.seek(offset);
+        } else if (format_ == VideoFormat::Mjpg) {
+            ok = file_.seek(kMjpgHeaderBytes);
+            for (uint32_t i = 0; ok && i < target; ++i) {
+                uint8_t lenRaw[4];
+                if (file_.read(lenRaw, sizeof(lenRaw)) != static_cast<int>(sizeof(lenRaw))) {
+                    ok = false;
+                    break;
+                }
+                const uint32_t jpegLength = readLe32(lenRaw);
+                if (jpegLength == 0 || jpegLength > kJpegBufferBytes) {
+                    ok = false;
+                    break;
+                }
+                ok = file_.seek(file_.position() + jpegLength);
+            }
+        }
+        xSemaphoreGive(fileMutex_);
+    }
+    if (ok) {
+        psBuffer.mediaRingReset();
+        readEof_ = false;
+        frame_ = target;
+    } else {
+        frame_ = 0;
+    }
+    return ok;
 }
 
 bool VideoPlayer::decodeJpegFrame(const uint8_t* data, size_t length)

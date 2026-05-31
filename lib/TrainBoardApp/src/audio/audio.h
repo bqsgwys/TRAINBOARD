@@ -32,6 +32,8 @@ public:
     void runStats();
     bool ready() const { return ready_; }
     bool outputEnabled() const { return outputEnabled_; }
+    uint32_t currentByteOffset() const { return audioByteOffset_; }
+    void setResumeByteOffset(uint32_t offset) { resumeByteOffset_ = offset; }
     size_t bufferUsed() const;
 
 private:
@@ -42,6 +44,9 @@ private:
     bool prepareWav();
     bool prepareMp3();
     bool allocateRing();
+    bool allocateDecodeBuffers();
+    bool startTasks();
+    void stopTasks();
     bool parseWav(File& file, WavInfo& info);
     void audioTask();
     void wavTask();
@@ -49,9 +54,9 @@ private:
     void fillBeep(uint8_t* buffer, size_t bytes);
 
     uint8_t audioReadBuffer_[kAudioReadBytes] = {};
-    uint8_t sdReadBuffer_[kSdReadBytes] = {};
     int16_t monoExpandBuffer_[kAudioReadBytes] = {};
-    mp3d_sample_t mp3PcmBuffer_[MINIMP3_MAX_SAMPLES_PER_FRAME] = {};
+    uint8_t* sdReadBuffer_ = nullptr;
+    mp3d_sample_t* mp3PcmBuffer_ = nullptr;
     mp3dec_t mp3StreamDecoder_ = {};
     mp3dec_frame_info_t mp3FrameInfo_ = {};
     uint8_t* mp3InputBuffer_ = nullptr;
@@ -65,10 +70,13 @@ private:
     TaskHandle_t audioTaskHandle_ = nullptr;
     TaskHandle_t decodeTaskHandle_ = nullptr;
     volatile bool running_ = false;
+    bool tasksRunning_ = false;
     volatile uint32_t underflows_ = 0;
     volatile uint32_t sdReadRetries_ = 0;
     volatile uint32_t sdBytesTotal_ = 0;
     volatile uint32_t audioBytesTotal_ = 0;
+    volatile uint32_t audioByteOffset_ = 0;
+    uint32_t resumeByteOffset_ = 0;
     volatile uint32_t beepSamplesRemaining_ = 0;
     volatile uint32_t beepHalfPeriodSamples_ = 80;
     volatile uint32_t beepEvents_ = 0;

@@ -82,6 +82,8 @@ bool ImageSlider::Set(ModuleParam param, int32_t value)
     }
     if (param == ModuleParam::Slideshow) {
         slideshowEnabled_ = value != 0;
+        lastFrameAt_ = millis();
+        Serial.printf("[IMAGE] slideshow %s\r\n", slideshowEnabled_ ? "ON" : "OFF");
         return true;
     }
     return false;
@@ -98,6 +100,20 @@ bool ImageSlider::Get(ModuleParam param, int32_t& value) const
         return true;
     }
     return false;
+}
+
+bool ImageSlider::setIndex(size_t index)
+{
+    if (fileCount_ == 0) {
+        return false;
+    }
+    const size_t normalized = index % fileCount_;
+    if (active_) {
+        return show(normalized);
+    }
+    index_ = normalized;
+    preloadReady_ = false;
+    return true;
 }
 
 void ImageSlider::taskEntry(void* context)
@@ -244,6 +260,9 @@ bool ImageSlider::show(size_t index, int8_t transitionDirection)
     }
     lastFrameAt_ = millis();
     Serial.printf("[IMAGE] %s\r\n", files_[index_]);
+    if (changeCallback_) {
+        changeCallback_();
+    }
     return true;
 }
 

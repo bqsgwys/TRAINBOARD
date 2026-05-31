@@ -20,14 +20,20 @@ public:
 private:
     static void taskEntry(void* context);
     void task();
+    bool loadRtcToSystem();
     bool syncToRtc();
+    uint32_t nowEpoch() const;
+    void loadNextNtpSync();
+    void storeNextNtpSync(uint32_t epoch);
 
     RTC_DS3231 rtc_;
     TaskHandle_t taskHandle_ = nullptr;
     volatile bool running_ = false;
     bool rtcReady_ = false;
+    bool rtcTimeValid_ = false;
     bool sdReady_ = false;
     bool syncedOnce_ = false;
+    uint32_t nextNtpSyncEpoch_ = 0;
     uint32_t lastAttemptAt_ = 0;
     uint32_t lastSyncAt_ = 0;
 };

@@ -37,6 +37,10 @@ public:
     bool Get(ModuleParam param, int32_t& value) const override;
 
     bool hasFiles() const { return fileCount_ > 0; }
+    size_t currentIndex() const { return index_; }
+    uint32_t currentFrame() const { return frame_; }
+    bool setIndex(size_t index);
+    void setFrameIndex(uint32_t frame);
     void run();
     void readRun();
     bool open(size_t index);
@@ -52,6 +56,7 @@ private:
     bool decodeJpegFrame(const uint8_t* data, size_t length);
     void next();
     void previous();
+    bool seekFrame(uint32_t frame);
 
     char files_[kMaxMediaFiles][kMaxPathLength] = {};
     size_t fileCount_ = 0;
@@ -61,6 +66,7 @@ private:
     MjpgHeader currentMjpg_;
     VideoFormat format_ = VideoFormat::None;
     uint32_t frame_ = 0;
+    uint32_t resumeFrame_ = 0;
     uint32_t lastFrameAt_ = 0;
     SemaphoreHandle_t fileMutex_ = nullptr;
     TaskHandle_t taskHandle_ = nullptr;

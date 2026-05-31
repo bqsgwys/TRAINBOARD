@@ -9,6 +9,8 @@ namespace TrainBoardAppInternal {
 
 class ImageSlider : public Module {
 public:
+    using ChangeCallback = void (*)();
+
     const char* name() const override { return "ImageSlider"; }
     bool Setup(ModuleContext& context) override;
     bool Start() override;
@@ -18,6 +20,10 @@ public:
     bool Get(ModuleParam param, int32_t& value) const override;
 
     bool hasFiles() const { return fileCount_ > 0; }
+    size_t currentIndex() const { return index_; }
+    bool slideshowEnabled() const { return slideshowEnabled_; }
+    bool setIndex(size_t index);
+    void setChangeCallback(ChangeCallback callback) { changeCallback_ = callback; }
     void run();
     void preloadRun();
     bool show(size_t index, int8_t transitionDirection = 0);
@@ -34,7 +40,8 @@ private:
     char files_[kMaxMediaFiles][kMaxPathLength] = {};
     size_t fileCount_ = 0;
     size_t index_ = 0;
-    bool slideshowEnabled_ = false;
+    bool slideshowEnabled_ = true;
+    ChangeCallback changeCallback_ = nullptr;
     bool preloadReady_ = false;
     size_t preloadIndex_ = 0;
     uint32_t lastFrameAt_ = 0;

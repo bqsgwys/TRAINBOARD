@@ -8,6 +8,9 @@ namespace TrainBoardAppInternal {
 
 namespace {
 constexpr char kWifiConfigPath[] = "/wifi.conf";
+constexpr char kDefaultSsid[] = "2424_2";
+constexpr char kDefaultPassword[] = "24242424";
+constexpr char kOldDefaultSsid[] = "2424";
 WiFiCredentials gCredentials;
 }
 
@@ -72,10 +75,15 @@ bool WiFiNetwork::loadOrCreateConfig(bool sdReady)
     trimLine(gCredentials.ssid);
     trimLine(gCredentials.password);
     if (gCredentials.ssid[0] == '\0') {
-        snprintf(gCredentials.ssid, sizeof(gCredentials.ssid), "2424");
+        snprintf(gCredentials.ssid, sizeof(gCredentials.ssid), "%s", kDefaultSsid);
     }
     if (gCredentials.password[0] == '\0') {
-        snprintf(gCredentials.password, sizeof(gCredentials.password), "24242424");
+        snprintf(gCredentials.password, sizeof(gCredentials.password), "%s", kDefaultPassword);
+    }
+    if (strcmp(gCredentials.ssid, kOldDefaultSsid) == 0 && strcmp(gCredentials.password, kDefaultPassword) == 0) {
+        snprintf(gCredentials.ssid, sizeof(gCredentials.ssid), "%s", kDefaultSsid);
+        writeDefaultConfig();
+        Serial.println("[WIFI] migrated /wifi.conf to 2.4G default SSID");
     }
     return true;
 }

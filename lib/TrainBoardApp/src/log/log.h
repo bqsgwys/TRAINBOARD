@@ -16,7 +16,10 @@ public:
 private:
     size_t writeRaw(uint8_t data);
     void writeTimestampPrefix();
+    void lock();
+    void unlock();
 
+    SemaphoreHandle_t mutex_ = nullptr;
     bool lineStart_ = true;
 };
 

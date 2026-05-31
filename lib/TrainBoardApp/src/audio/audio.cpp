@@ -1,6 +1,8 @@
 #define MINIMP3_IMPLEMENTATION
 #include <minimp3.h>
 
+#include <esp_heap_caps.h>
+
 #include "../../../../include/trainboard_pins.h"
 #include "../buffers/buffers.h"
 #include "../common/task_config.h"
@@ -12,11 +14,30 @@ namespace TrainBoardAppInternal {
 
 AudioPlayer audioPlayer;
 
+namespace {
+
+void* allocPsramFirst(size_t bytes)
+{
+    void* ptr = psramFound() ? ps_malloc(bytes) : nullptr;
+    if (!ptr) {
+        ptr = malloc(bytes);
+    }
+    return ptr;
+}
+
+void* allocInternal(size_t bytes)
+{
+    return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+}  // namespace
+
 bool AudioPlayer::Setup(ModuleContext& context)
 {
     prepared_ = false;
+    ready_ = false;
+    tasksRunning_ = false;
     if (!kAudioEnabled) {
-        ready_ = false;
         Serial.println("[AUDIO] disabled");
         return true;
     }
@@ -28,12 +49,7 @@ bool AudioPlayer::Setup(ModuleContext& context)
     if (prepared_) {
         ready_ = initI2S(sampleRate_);
     } else {
-        sampleRate_ = 44100;
-        channels_ = 1;
-        if (allocateRing()) {
-            ready_ = initI2S(sampleRate_);
-            Serial.println("[AUDIO] no media audio, beep-only mode");
-        }
+        Serial.println("[AUDIO] no media audio, module idle");
     }
     return true;
 }
@@ -41,7 +57,25 @@ bool AudioPlayer::Setup(ModuleContext& context)
 bool AudioPlayer::Start()
 {
     running_ = true;
-    if (ready_ && prepared_) {
+    if (!outputEnabled_) {
+        Serial.println("[AUDIO] idle, tasks not started");
+        return true;
+    }
+    return startTasks();
+}
+
+bool AudioPlayer::startTasks()
+{
+    if (tasksRunning_) {
+        return true;
+    }
+    if (!ready_ || !prepared_) {
+        Serial.println("[AUDIO] start skipped, no playable audio");
+        return false;
+    }
+
+    running_ = true;
+    if (!decodeTaskHandle_) {
         const BaseType_t created = xTaskCreate(decodeTaskEntry,
                                                kUseMp3Audio ? "mp3_audio" : "sd_audio",
                                                kUseMp3Audio ? kStackAudioMp3 : kStackAudioWav,
@@ -51,10 +85,11 @@ bool AudioPlayer::Start()
         if (created != pdPASS) {
             decodeTaskHandle_ = nullptr;
             Serial.println("[AUDIO] decode task create failed");
+            return false;
         }
     }
 
-    if (ready_) {
+    if (!audioTaskHandle_) {
         const BaseType_t created = xTaskCreatePinnedToCore(audioTaskEntry,
                                                            "audio_i2s",
                                                            kStackAudioI2s,
@@ -65,14 +100,21 @@ bool AudioPlayer::Start()
         if (created != pdPASS) {
             audioTaskHandle_ = nullptr;
             Serial.println("[AUDIO] i2s task create failed");
+            if (decodeTaskHandle_) {
+                vTaskDelete(decodeTaskHandle_);
+                decodeTaskHandle_ = nullptr;
+            }
+            return false;
         }
     }
+
+    tasksRunning_ = true;
+    Serial.println("[AUDIO] tasks started");
     return true;
 }
 
-void AudioPlayer::Stop()
+void AudioPlayer::stopTasks()
 {
-    running_ = false;
     if (audioTaskHandle_) {
         vTaskDelete(audioTaskHandle_);
         audioTaskHandle_ = nullptr;
@@ -81,6 +123,13 @@ void AudioPlayer::Stop()
         vTaskDelete(decodeTaskHandle_);
         decodeTaskHandle_ = nullptr;
     }
+    tasksRunning_ = false;
+}
+
+void AudioPlayer::Stop()
+{
+    running_ = false;
+    stopTasks();
 }
 
 bool AudioPlayer::Control(const ModuleControl& control)
@@ -89,9 +138,14 @@ bool AudioPlayer::Control(const ModuleControl& control)
         outputEnabled_ = !outputEnabled_;
         if (!outputEnabled_) {
             beepSamplesRemaining_ = 0;
+            stopTasks();
             psBuffer.audioRingReset();
         } else {
-            beep(1000);
+            if (startTasks()) {
+                beep(1000);
+            } else {
+                outputEnabled_ = false;
+            }
         }
         Serial.printf("[AUDIO] output %s\r\n", outputEnabled_ ? "ON" : "OFF");
         return true;
@@ -264,8 +318,52 @@ bool AudioPlayer::allocateRing()
     return true;
 }
 
+bool AudioPlayer::allocateDecodeBuffers()
+{
+    if (!sdReadBuffer_) {
+        sdReadBuffer_ = static_cast<uint8_t*>(allocPsramFirst(kSdReadBytes));
+        if (!sdReadBuffer_) {
+            Serial.printf("[AUDIO] SD read buffer alloc failed for %u bytes\r\n",
+                          static_cast<unsigned>(kSdReadBytes));
+            return false;
+        }
+        Serial.printf("[AUDIO] SD read buffer=%u bytes %s\r\n",
+                      static_cast<unsigned>(kSdReadBytes),
+                      psramFound() ? "PSRAM" : "DRAM");
+    }
+
+    if (!mp3InputBuffer_) {
+        mp3InputBuffer_ = static_cast<uint8_t*>(allocPsramFirst(kMp3InputBytes));
+        if (!mp3InputBuffer_) {
+            Serial.printf("[MP3] input buffer alloc failed for %u bytes\r\n",
+                          static_cast<unsigned>(kMp3InputBytes));
+            return false;
+        }
+        Serial.printf("[MP3] input buffer=%u bytes %s\r\n",
+                      static_cast<unsigned>(kMp3InputBytes),
+                      psramFound() ? "PSRAM" : "DRAM");
+    }
+
+    if (!mp3PcmBuffer_) {
+        const size_t pcmBytes = MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(mp3d_sample_t);
+        mp3PcmBuffer_ = static_cast<mp3d_sample_t*>(allocInternal(pcmBytes));
+        if (!mp3PcmBuffer_) {
+            Serial.printf("[MP3] PCM buffer alloc failed for %u bytes\r\n",
+                          static_cast<unsigned>(pcmBytes));
+            return false;
+        }
+        Serial.printf("[MP3] PCM buffer=%u bytes DRAM\r\n", static_cast<unsigned>(pcmBytes));
+    }
+
+    return true;
+}
+
 bool AudioPlayer::prepareWav()
 {
+    if (!allocateDecodeBuffers()) {
+        return false;
+    }
+
     File file = SD_MMC.open(kWavPath, FILE_READ);
     if (!file) {
         Serial.printf("[WAV] open failed: %s\r\n", kWavPath);
@@ -288,18 +386,14 @@ bool AudioPlayer::prepareWav()
 
 bool AudioPlayer::prepareMp3()
 {
+    if (!allocateDecodeBuffers()) {
+        return false;
+    }
+
     File file = SD_MMC.open(kMp3Path, FILE_READ);
     if (!file) {
         Serial.printf("[MP3] open failed: %s\r\n", kMp3Path);
         return false;
-    }
-    if (!mp3InputBuffer_) {
-        mp3InputBuffer_ = static_cast<uint8_t*>(malloc(kMp3InputBytes));
-        if (!mp3InputBuffer_) {
-            Serial.printf("[MP3] input malloc failed for %u bytes\r\n", static_cast<unsigned>(kMp3InputBytes));
-            file.close();
-            return false;
-        }
     }
     const int probeBytes = file.read(mp3InputBuffer_, min<size_t>(1024, kMp3InputBytes));
     bool looksLikeMp3 = probeBytes >= 3 && memcmp(mp3InputBuffer_, "ID3", 3) == 0;
@@ -404,6 +498,11 @@ void AudioPlayer::wavTask()
             continue;
         }
         uint32_t fileOffset = 0;
+        if (resumeByteOffset_ > wav_.dataOffset && resumeByteOffset_ < wav_.dataOffset + wav_.dataSize) {
+            fileOffset = resumeByteOffset_ - wav_.dataOffset;
+            fileOffset &= ~static_cast<uint32_t>(1);
+            file.seek(wav_.dataOffset + fileOffset);
+        }
         while (running_ && ready_) {
             if (psBuffer.audioRingFree() < kSdReadBytes) {
                 vTaskDelay(pdMS_TO_TICKS(2));
@@ -422,6 +521,7 @@ void AudioPlayer::wavTask()
                 break;
             }
             sdBytesTotal_ += static_cast<uint32_t>(bytesRead);
+            audioByteOffset_ = static_cast<uint32_t>(file.position());
             size_t written = 0;
             while (written < static_cast<size_t>(bytesRead) && running_) {
                 written += psBuffer.audioRingWrite(sdReadBuffer_ + written, static_cast<size_t>(bytesRead) - written);
@@ -448,6 +548,10 @@ void AudioPlayer::mp3Task()
             continue;
         }
         mp3dec_init(&mp3StreamDecoder_);
+        if (resumeByteOffset_ > 0 && resumeByteOffset_ < file.size()) {
+            const uint32_t seekOffset = resumeByteOffset_ > 4096 ? resumeByteOffset_ - 4096 : 0;
+            file.seek(seekOffset);
+        }
         size_t buffered = 0;
         bool eof = false;
         while (running_ && ready_) {
@@ -459,6 +563,7 @@ void AudioPlayer::mp3Task()
                 }
                 buffered += static_cast<size_t>(got);
                 sdBytesTotal_ += static_cast<uint32_t>(got);
+                audioByteOffset_ = static_cast<uint32_t>(file.position() > buffered ? file.position() - buffered : file.position());
             }
             if (buffered == 0 && eof) {
                 file.seek(0);
@@ -466,7 +571,8 @@ void AudioPlayer::mp3Task()
                 eof = false;
                 continue;
             }
-            if (psBuffer.audioRingFree() < sizeof(mp3PcmBuffer_)) {
+            const size_t mp3PcmBytes = MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(mp3d_sample_t);
+            if (psBuffer.audioRingFree() < mp3PcmBytes) {
                 vTaskDelay(pdMS_TO_TICKS(2));
                 continue;
             }
@@ -480,6 +586,7 @@ void AudioPlayer::mp3Task()
                 const size_t consumed = min(static_cast<size_t>(mp3FrameInfo_.frame_bytes), buffered);
                 memmove(mp3InputBuffer_, mp3InputBuffer_ + consumed, buffered - consumed);
                 buffered -= consumed;
+                audioByteOffset_ = static_cast<uint32_t>(file.position() > buffered ? file.position() - buffered : file.position());
                 if (samples > 0 && mp3FrameInfo_.channels > 0) {
                     channels_ = static_cast<uint16_t>(mp3FrameInfo_.channels);
                     const size_t pcmBytes = static_cast<size_t>(samples) * static_cast<size_t>(mp3FrameInfo_.channels) * sizeof(mp3d_sample_t);
@@ -510,7 +617,7 @@ void AudioPlayer::mp3Task()
 void AudioPlayer::runStats()
 {
     const uint32_t now = millis();
-    if (!ready_ || now - lastStatAt_ < 2000) {
+    if (!ready_ || !tasksRunning_ || now - lastStatAt_ < 2000) {
         return;
     }
     const uint32_t elapsed = now - lastStatAt_;

@@ -11,6 +11,9 @@ LoggerModule loggerModule;
 
 void DualSerialLog::begin(unsigned long baud)
 {
+    if (!mutex_) {
+        mutex_ = xSemaphoreCreateMutex();
+    }
     ::Serial.begin(baud);
 #if ARDUINO_USB_CDC_ON_BOOT
     ::Serial0.begin(baud);
@@ -19,6 +22,7 @@ void DualSerialLog::begin(unsigned long baud)
 
 size_t DualSerialLog::write(uint8_t data)
 {
+    lock();
     if (lineStart_ && data != '\r' && data != '\n') {
         writeTimestampPrefix();
     }
@@ -27,6 +31,7 @@ size_t DualSerialLog::write(uint8_t data)
     if (data == '\n') {
         lineStart_ = true;
     }
+    unlock();
     return written;
 }
 
@@ -43,11 +48,34 @@ size_t DualSerialLog::writeRaw(uint8_t data)
 
 size_t DualSerialLog::write(const uint8_t* buffer, size_t size)
 {
+    lock();
     size_t written = 0;
     for (size_t i = 0; i < size; ++i) {
-        written += write(buffer[i]);
+        const uint8_t data = buffer[i];
+        if (lineStart_ && data != '\r' && data != '\n') {
+            writeTimestampPrefix();
+        }
+        written += writeRaw(data);
+        if (data == '\n') {
+            lineStart_ = true;
+        }
     }
+    unlock();
     return written;
+}
+
+void DualSerialLog::lock()
+{
+    if (mutex_) {
+        xSemaphoreTake(mutex_, portMAX_DELAY);
+    }
+}
+
+void DualSerialLog::unlock()
+{
+    if (mutex_) {
+        xSemaphoreGive(mutex_);
+    }
 }
 
 void DualSerialLog::writeTimestampPrefix()
