@@ -1,8 +1,9 @@
 #include "../../../../include/trainboard_pins.h"
 #include "../audio/audio.h"
+#include "../app.h"
 #include "../common/task_config.h"
+#include "../image/image.h"
 #include "../log/log.h"
-#include "../media/media.h"
 #include "buttons.h"
 
 namespace TrainBoardAppInternal {
