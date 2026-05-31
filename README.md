@@ -1,8 +1,8 @@
 # TRAINBOARD
 
-PlatformIO project for the ESP32-S3-WROOM-1-N16R8 board in `../Schematic.asc`.
+PlatformIO firmware for an ESP32-S3 train-board media player.
 
-## Netlist-derived interfaces
+## Hardware Interfaces
 
 | Interface | Net names | ESP32-S3 GPIO |
 | --- | --- | --- |
@@ -13,4 +13,70 @@ PlatformIO project for the ESP32-S3-WROOM-1-N16R8 board in `../Schematic.asc`.
 | Buttons | BOOT/ANABTN | 0/3 |
 | CH340C UART | RXD/TXD | RXD0/TXD0, GPIO44/GPIO43 |
 
-`src/main.cpp` initializes GPIO, I2C RTC, SD_MMC TF card, and I2S output as a bring-up skeleton.
+## Runtime Features
+
+- Drives a 128x32 HUB75 RGB matrix through DMA.
+- Reads media from SD_MMC with 1-bit or 4-bit mode fallback and optional boot benchmark.
+- Plays video playlists from `/videos`:
+  - `.mjpg` / `.mjpeg` frame streams.
+  - `.tbv` raw RGB565 frame streams.
+- Shows image playlists from `/images`:
+  - `.png`, `.jpg`, `.jpeg`, `.565`, `.rgb565`, and first-frame `.tbv`.
+  - Preloads the next image into PSRAM.
+  - Supports vertical transition animation.
+- Plays audio through I2S:
+  - MP3 or WAV source from SD card.
+  - PSRAM audio ring buffer.
+  - Beep feedback for button actions.
+- Reads analog buttons:
+  - Mode switch.
+  - Previous / next item.
+  - Pause / play.
+  - Long pause toggles audio output.
+  - Long next toggles image slideshow.
+- Mirrors logs to USB CDC and hardware serial when USB CDC is enabled.
+
+## Architecture Target
+
+The firmware is organized into three layers.
+
+`core`
+
+- Owns the application lifecycle.
+- Registers modules.
+- Calls each module once for setup.
+- Starts each module task.
+- Provides shared runtime services and callbacks.
+
+`module`
+
+- A task-capable feature unit with a unified class interface.
+- Each module exposes `setup`, `start`, `run`, and `stop`.
+- Current modules:
+  - `AudioPlayer`
+  - `VideoPlayer`
+  - `ImageSlider`
+  - `Logger`
+  - `Button`
+
+`lib`
+
+- Shared class abstractions used by modules.
+- Current libs:
+  - `PSBuffer`
+  - `SDStorage`
+  - `Codec`
+  - `Hub75Display`
+
+## SD Card Layout
+
+```text
+/videos
+  video.mjpg
+  legacy.tbv
+/images
+  image.png
+  image.jpg
+  frame.565
+/example.mp3 or /example.wav
+```
