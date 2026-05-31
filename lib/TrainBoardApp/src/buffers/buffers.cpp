@@ -4,158 +4,162 @@
 
 namespace TrainBoardAppInternal {
 
-uint16_t* frameBuffer = nullptr;
-uint16_t* transitionBuffer = nullptr;
-uint8_t* jpegBuffer = nullptr;
-uint8_t* mediaRing = nullptr;
-uint8_t* mediaReadScratch = nullptr;
-uint16_t* imagePreloadBuffer = nullptr;
-uint16_t* imageDecodeTarget = nullptr;
-size_t mediaRingRead = 0;
-size_t mediaRingWrite = 0;
-size_t mediaRingUsed = 0;
-portMUX_TYPE mediaRingMux = portMUX_INITIALIZER_UNLOCKED;
+PSBuffer psBuffer;
 
-void buffersSetup()
+bool PSBuffer::setup()
 {
-    frameBuffer = static_cast<uint16_t*>(malloc(kFrameBytes));
-    if (!frameBuffer && psramFound()) {
-        frameBuffer = static_cast<uint16_t*>(ps_malloc(kFrameBytes));
+    frameBuffer_ = static_cast<uint16_t*>(malloc(kFrameBytes));
+    if (!frameBuffer_ && psramFound()) {
+        frameBuffer_ = static_cast<uint16_t*>(ps_malloc(kFrameBytes));
     }
-    if (!frameBuffer) {
-        Serial.printf("[BUFFER] frame buffer alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kFrameBytes));
-        while (true) {
-            delay(1000);
-        }
+    if (!frameBuffer_) {
+        Serial.printf("[BUFFER] frame buffer alloc failed: %u bytes\r\n", static_cast<unsigned>(kFrameBytes));
+        return false;
     }
 
-    transitionBuffer = static_cast<uint16_t*>(malloc(kFrameBytes));
-    if (!transitionBuffer && psramFound()) {
-        transitionBuffer = static_cast<uint16_t*>(ps_malloc(kFrameBytes));
+    transitionBuffer_ = static_cast<uint16_t*>(malloc(kFrameBytes));
+    if (!transitionBuffer_ && psramFound()) {
+        transitionBuffer_ = static_cast<uint16_t*>(ps_malloc(kFrameBytes));
     }
-    if (!transitionBuffer) {
-        Serial.printf("[BUFFER] transition buffer alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kFrameBytes));
-    }
-
-    jpegBuffer = static_cast<uint8_t*>(psramFound() ? ps_malloc(kJpegBufferBytes) : malloc(kJpegBufferBytes));
-    if (!jpegBuffer) {
-        Serial.printf("[BUFFER] jpeg buffer alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kJpegBufferBytes));
-        while (true) {
-            delay(1000);
-        }
+    if (!transitionBuffer_) {
+        Serial.printf("[BUFFER] transition buffer alloc failed: %u bytes\r\n", static_cast<unsigned>(kFrameBytes));
     }
 
-    mediaRing = static_cast<uint8_t*>(psramFound() ? ps_malloc(kMediaRingBytes) : malloc(kMediaRingBytes));
-    if (!mediaRing) {
-        Serial.printf("[BUFFER] read ring alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kMediaRingBytes));
+    jpegBuffer_ = static_cast<uint8_t*>(psramFound() ? ps_malloc(kJpegBufferBytes) : malloc(kJpegBufferBytes));
+    if (!jpegBuffer_) {
+        Serial.printf("[BUFFER] jpeg buffer alloc failed: %u bytes\r\n", static_cast<unsigned>(kJpegBufferBytes));
+        return false;
+    }
+
+    if (!setupRing(mediaRing_, kMediaRingBytes, true)) {
+        Serial.printf("[BUFFER] media ring alloc failed: %u bytes\r\n", static_cast<unsigned>(kMediaRingBytes));
     } else {
-        Serial.printf("[BUFFER] read ring=%u bytes\r\n", static_cast<unsigned>(kMediaRingBytes));
+        Serial.printf("[BUFFER] media ring=%u bytes\r\n", static_cast<unsigned>(kMediaRingBytes));
     }
 
-    mediaReadScratch = static_cast<uint8_t*>(malloc(kMediaReadChunkBytes));
-    if (!mediaReadScratch) {
-        Serial.printf("[BUFFER] read scratch alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kMediaReadChunkBytes));
+    mediaReadScratch_ = static_cast<uint8_t*>(malloc(kMediaReadChunkBytes));
+    if (!mediaReadScratch_) {
+        Serial.printf("[BUFFER] read scratch alloc failed: %u bytes\r\n", static_cast<unsigned>(kMediaReadChunkBytes));
     }
 
-    imagePreloadBuffer = static_cast<uint16_t*>(psramFound() ? ps_malloc(kFrameBytes) : malloc(kFrameBytes));
-    if (!imagePreloadBuffer) {
-        Serial.printf("[IMAGE] preload buffer alloc failed: %u bytes\r\n",
-                      static_cast<unsigned>(kFrameBytes));
+    imagePreloadBuffer_ = static_cast<uint16_t*>(psramFound() ? ps_malloc(kFrameBytes) : malloc(kFrameBytes));
+    if (!imagePreloadBuffer_) {
+        Serial.printf("[IMAGE] preload buffer alloc failed: %u bytes\r\n", static_cast<unsigned>(kFrameBytes));
     }
+    return true;
 }
 
-void drawFrameBuffer()
+void PSBuffer::drawFrame()
 {
-    if (display && frameBuffer) {
-        display->drawRGBBitmap(0, 0, frameBuffer, kMatrixWidth, kMatrixHeight);
-    }
+    Hub75Display::drawFrame(frameBuffer_);
 }
 
-void mediaRingReset()
+bool PSBuffer::setupRing(Ring& ring, size_t capacity, bool preferPsram)
 {
-    portENTER_CRITICAL(&mediaRingMux);
-    mediaRingRead = 0;
-    mediaRingWrite = 0;
-    mediaRingUsed = 0;
-    portEXIT_CRITICAL(&mediaRingMux);
+    if (ring.data) {
+        free(ring.data);
+        ring.data = nullptr;
+    }
+    ring.capacity = capacity;
+    ring.data = static_cast<uint8_t*>((preferPsram && psramFound()) ? ps_malloc(capacity) : malloc(capacity));
+    if (!ring.data && preferPsram) {
+        ring.data = static_cast<uint8_t*>(malloc(capacity));
+    }
+    resetRing(ring);
+    return ring.data != nullptr;
 }
 
-size_t mediaRingUsedBytes()
+void PSBuffer::resetRing(Ring& ring)
+{
+    portENTER_CRITICAL(&ring.mux);
+    ring.read = 0;
+    ring.write = 0;
+    ring.used = 0;
+    portEXIT_CRITICAL(&ring.mux);
+}
+
+size_t PSBuffer::ringUsed(const Ring& ring)
 {
     size_t used = 0;
-    portENTER_CRITICAL(&mediaRingMux);
-    used = mediaRingUsed;
-    portEXIT_CRITICAL(&mediaRingMux);
+    portENTER_CRITICAL(&ring.mux);
+    used = ring.used;
+    portEXIT_CRITICAL(&ring.mux);
     return used;
 }
 
-size_t mediaRingFreeBytes()
+size_t PSBuffer::ringFree(const Ring& ring)
 {
     size_t freeBytes = 0;
-    portENTER_CRITICAL(&mediaRingMux);
-    freeBytes = mediaRing ? kMediaRingBytes - mediaRingUsed : 0;
-    portEXIT_CRITICAL(&mediaRingMux);
+    portENTER_CRITICAL(&ring.mux);
+    freeBytes = ring.data ? ring.capacity - ring.used : 0;
+    portEXIT_CRITICAL(&ring.mux);
     return freeBytes;
 }
 
-size_t mediaRingWriteBytes(const uint8_t* data, size_t length)
+size_t PSBuffer::ringWrite(Ring& ring, const uint8_t* data, size_t length)
 {
-    if (!mediaRing) {
+    if (!ring.data) {
         return 0;
     }
-
-    portENTER_CRITICAL(&mediaRingMux);
-    const size_t writable = min(length, kMediaRingBytes - mediaRingUsed);
-    const size_t first = min(writable, kMediaRingBytes - mediaRingWrite);
-    memcpy(mediaRing + mediaRingWrite, data, first);
+    portENTER_CRITICAL(&ring.mux);
+    const size_t writable = min(length, ring.capacity - ring.used);
+    const size_t first = min(writable, ring.capacity - ring.write);
+    memcpy(ring.data + ring.write, data, first);
     if (writable > first) {
-        memcpy(mediaRing, data + first, writable - first);
+        memcpy(ring.data, data + first, writable - first);
     }
-    mediaRingWrite = (mediaRingWrite + writable) % kMediaRingBytes;
-    mediaRingUsed += writable;
-    portEXIT_CRITICAL(&mediaRingMux);
+    ring.write = (ring.write + writable) % ring.capacity;
+    ring.used += writable;
+    portEXIT_CRITICAL(&ring.mux);
     return writable;
 }
 
-size_t mediaRingReadBytes(uint8_t* data, size_t length)
+size_t PSBuffer::ringRead(Ring& ring, uint8_t* data, size_t length)
 {
-    if (!mediaRing) {
+    if (!ring.data) {
         return 0;
     }
-
-    portENTER_CRITICAL(&mediaRingMux);
-    const size_t readable = min(length, mediaRingUsed);
-    const size_t first = min(readable, kMediaRingBytes - mediaRingRead);
-    memcpy(data, mediaRing + mediaRingRead, first);
+    portENTER_CRITICAL(&ring.mux);
+    const size_t readable = min(length, ring.used);
+    const size_t first = min(readable, ring.capacity - ring.read);
+    memcpy(data, ring.data + ring.read, first);
     if (readable > first) {
-        memcpy(data + first, mediaRing, readable - first);
+        memcpy(data + first, ring.data, readable - first);
     }
-    mediaRingRead = (mediaRingRead + readable) % kMediaRingBytes;
-    mediaRingUsed -= readable;
-    portEXIT_CRITICAL(&mediaRingMux);
+    ring.read = (ring.read + readable) % ring.capacity;
+    ring.used -= readable;
+    portEXIT_CRITICAL(&ring.mux);
     return readable;
 }
 
-size_t mediaRingPeekBytes(uint8_t* data, size_t length)
+size_t PSBuffer::ringPeek(const Ring& ring, uint8_t* data, size_t length)
 {
-    if (!mediaRing) {
+    if (!ring.data) {
         return 0;
     }
-
-    portENTER_CRITICAL(&mediaRingMux);
-    const size_t readable = min(length, mediaRingUsed);
-    const size_t first = min(readable, kMediaRingBytes - mediaRingRead);
-    memcpy(data, mediaRing + mediaRingRead, first);
+    portENTER_CRITICAL(&ring.mux);
+    const size_t readable = min(length, ring.used);
+    const size_t first = min(readable, ring.capacity - ring.read);
+    memcpy(data, ring.data + ring.read, first);
     if (readable > first) {
-        memcpy(data + first, mediaRing, readable - first);
+        memcpy(data + first, ring.data, readable - first);
     }
-    portEXIT_CRITICAL(&mediaRingMux);
+    portEXIT_CRITICAL(&ring.mux);
     return readable;
 }
+
+void PSBuffer::mediaRingReset() { resetRing(mediaRing_); }
+size_t PSBuffer::mediaRingUsed() const { return ringUsed(mediaRing_); }
+size_t PSBuffer::mediaRingFree() const { return ringFree(mediaRing_); }
+size_t PSBuffer::mediaRingWrite(const uint8_t* data, size_t length) { return ringWrite(mediaRing_, data, length); }
+size_t PSBuffer::mediaRingRead(uint8_t* data, size_t length) { return ringRead(mediaRing_, data, length); }
+size_t PSBuffer::mediaRingPeek(uint8_t* data, size_t length) const { return ringPeek(mediaRing_, data, length); }
+
+bool PSBuffer::audioRingSetup(size_t capacity) { return setupRing(audioRing_, capacity, true); }
+void PSBuffer::audioRingReset() { resetRing(audioRing_); }
+size_t PSBuffer::audioRingUsed() const { return ringUsed(audioRing_); }
+size_t PSBuffer::audioRingFree() const { return ringFree(audioRing_); }
+size_t PSBuffer::audioRingWrite(const uint8_t* data, size_t length) { return ringWrite(audioRing_, data, length); }
+size_t PSBuffer::audioRingRead(uint8_t* data, size_t length) { return ringRead(audioRing_, data, length); }
 
 }  // namespace TrainBoardAppInternal

@@ -3,7 +3,8 @@
 #include <Arduino.h>
 #include <SD_MMC.h>
 
-#include "../app.h"
+#include "../common/media_config.h"
+#include "../core/module.h"
 
 namespace TrainBoardAppInternal {
 
@@ -25,26 +26,52 @@ struct MjpgHeader {
     uint32_t frameCount = 0;
 };
 
-extern size_t videoIndex;
-extern File videoFile;
-extern TbvHeader currentVideo;
-extern MjpgHeader currentMjpg;
-extern VideoFormat currentVideoFormat;
-extern uint32_t currentVideoFrame;
-extern SemaphoreHandle_t videoFileMutex;
-extern volatile bool mediaReadActive;
-extern volatile bool mediaReadEof;
+class VideoPlayer : public Module {
+public:
+    const char* name() const override { return "VideoPlayer"; }
+    bool Setup(ModuleContext& context) override;
+    bool Start() override;
+    void Stop() override;
+    bool Control(const ModuleControl& control) override;
+    bool Set(ModuleParam param, int32_t value) override;
+    bool Get(ModuleParam param, int32_t& value) const override;
 
-void videoPlaybackResourcesSetup();
-void videoReadRun();
-bool videoPlaybackSetup(size_t index);
-void videoPlaybackStop();
-void videoPlaybackRun();
-bool openVideo(size_t index);
-void closeVideo();
-void updateVideo();
-bool decodeJpegBuffer(const uint8_t* data, size_t length);
-bool readTbvHeader(File& file, TbvHeader& header);
-bool readMjpgHeader(File& file, MjpgHeader& header);
+    bool hasFiles() const { return fileCount_ > 0; }
+    void run();
+    void readRun();
+    bool open(size_t index);
+    void close();
+    static bool readTbvHeader(File& file, TbvHeader& header);
+
+private:
+    static void taskEntry(void* context);
+    static void readTaskEntry(void* context);
+    static bool readMjpgHeader(File& file, MjpgHeader& header);
+    static bool readVideoHeader(File& file, const char* magic, uint8_t* raw);
+    void scan();
+    bool decodeJpegFrame(const uint8_t* data, size_t length);
+    void next();
+    void previous();
+
+    char files_[kMaxMediaFiles][kMaxPathLength] = {};
+    size_t fileCount_ = 0;
+    size_t index_ = 0;
+    File file_;
+    TbvHeader currentVideo_;
+    MjpgHeader currentMjpg_;
+    VideoFormat format_ = VideoFormat::None;
+    uint32_t frame_ = 0;
+    uint32_t lastFrameAt_ = 0;
+    SemaphoreHandle_t fileMutex_ = nullptr;
+    TaskHandle_t taskHandle_ = nullptr;
+    TaskHandle_t readTaskHandle_ = nullptr;
+    volatile bool active_ = false;
+    volatile bool paused_ = false;
+    volatile bool running_ = false;
+    volatile bool readActive_ = false;
+    volatile bool readEof_ = false;
+};
+
+extern VideoPlayer videoPlayer;
 
 }  // namespace TrainBoardAppInternal

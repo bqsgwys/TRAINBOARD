@@ -47,6 +47,7 @@ The firmware is organized into three layers.
 - Calls each module once for setup.
 - Starts each module task.
 - Provides shared runtime services and callbacks.
+- Modules expose `Setup`, `Start`, `Stop`, `Control`, `Set`, and `Get`.
 
 `module`
 
@@ -56,6 +57,7 @@ The firmware is organized into three layers.
   - `AudioPlayer`
   - `VideoPlayer`
   - `ImageSlider`
+  - `Clock`
   - `Logger`
   - `Button`
 
@@ -67,6 +69,14 @@ The firmware is organized into three layers.
   - `SDStorage`
   - `Codec`
   - `Hub75Display`
+  - `WiFiNetwork`
+  - `NtpClient`
+- `PSBuffer` is a normal class instance because it owns separable ring/buffer state.
+- `SDStorage`, `Codec`, `Hub75Display`, `WiFiNetwork`, and `NtpClient` are static classes because they wrap shared hardware/library singletons.
+
+## Build
+
+The PlatformIO environment builds with GNU C++17 and `-O2`.
 
 ## SD Card Layout
 
@@ -79,4 +89,14 @@ The firmware is organized into three layers.
   image.jpg
   frame.565
 /example.mp3 or /example.wav
+/wifi.conf
 ```
+
+`/wifi.conf` uses two lines:
+
+```text
+ssid
+password
+```
+
+If `/wifi.conf` is missing, firmware creates it with `2424` and `24242424`.

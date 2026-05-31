@@ -2,27 +2,49 @@
 
 #include <Arduino.h>
 
-#include "../app.h"
+#include "../common/media_config.h"
+#include "../core/module.h"
 
 namespace TrainBoardAppInternal {
 
-extern size_t imageIndex;
-extern bool imageSlideshowEnabled;
-extern SemaphoreHandle_t imageCodecMutex;
-extern bool imagePreloadReady;
-extern size_t imagePreloadIndex;
+class ImageSlider : public Module {
+public:
+    const char* name() const override { return "ImageSlider"; }
+    bool Setup(ModuleContext& context) override;
+    bool Start() override;
+    void Stop() override;
+    bool Control(const ModuleControl& control) override;
+    bool Set(ModuleParam param, int32_t value) override;
+    bool Get(ModuleParam param, int32_t& value) const override;
 
-void imagePlaybackResourcesSetup();
-void imagePreloadRun();
-bool imagePlaybackSetup(size_t index, int8_t transitionDirection = 0);
-void imagePlaybackStop();
-void imagePlaybackRun();
-bool showImage(size_t index, int8_t transitionDirection = 0);
-bool decodePngImage(const char* path, uint16_t* target);
-bool decodeJpegImage(const char* path, uint16_t* target);
-bool loadImageToBuffer(size_t index, uint16_t* target);
-void drawVerticalTransition(const uint16_t* fromFrame, const uint16_t* toFrame, int8_t direction);
-void updateImage();
-void toggleImageSlideshow();
+    bool hasFiles() const { return fileCount_ > 0; }
+    void run();
+    void preloadRun();
+    bool show(size_t index, int8_t transitionDirection = 0);
+
+private:
+    static void taskEntry(void* context);
+    static void preloadTaskEntry(void* context);
+    void scan();
+    bool loadToBuffer(size_t index, uint16_t* target);
+    void drawVerticalTransition(const uint16_t* fromFrame, const uint16_t* toFrame, int8_t direction);
+    void next();
+    void previous();
+
+    char files_[kMaxMediaFiles][kMaxPathLength] = {};
+    size_t fileCount_ = 0;
+    size_t index_ = 0;
+    bool slideshowEnabled_ = false;
+    bool preloadReady_ = false;
+    size_t preloadIndex_ = 0;
+    uint32_t lastFrameAt_ = 0;
+    TaskHandle_t taskHandle_ = nullptr;
+    TaskHandle_t preloadTaskHandle_ = nullptr;
+    volatile bool active_ = false;
+    volatile bool paused_ = false;
+    volatile bool running_ = false;
+};
+
+extern ImageSlider imageSlider;
 
 }  // namespace TrainBoardAppInternal

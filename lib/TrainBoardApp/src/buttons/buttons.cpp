@@ -1,139 +1,130 @@
 #include "../../../../include/trainboard_pins.h"
-#include "../audio/audio.h"
-#include "../app.h"
 #include "../common/task_config.h"
-#include "../image/image.h"
 #include "../log/log.h"
 #include "buttons.h"
 
 namespace TrainBoardAppInternal {
 
-uint32_t lastButtonAdcLogAt = 0;
-ButtonState buttonState;
-TaskHandle_t buttonsTaskHandle = nullptr;
+ButtonModule buttonModule;
 
-void buttonsSetup()
+namespace {
+const char* buttonKeyName(ButtonKey key)
+{
+    switch (key) {
+    case ButtonKey::Prev: return "prev";
+    case ButtonKey::Pause: return "pause";
+    case ButtonKey::Next: return "next";
+    case ButtonKey::Mode: return "mode";
+    default: return "none";
+    }
+}
+}
+
+bool ButtonModule::Setup(ModuleContext&)
 {
     pinMode(TrainBoard::Buttons::ANALOG_BUTTON, INPUT);
     analogReadResolution(12);
     analogSetPinAttenuation(TrainBoard::Buttons::ANALOG_BUTTON, ADC_11db);
+    return true;
 }
 
-void buttonsStartTask()
+bool ButtonModule::Start()
 {
-    const BaseType_t created = xTaskCreate(buttonsTask,
-                                           "buttons",
-                                           4096,
-                                           nullptr,
-                                           kPriorityButtons,
-                                           &buttonsTaskHandle);
+    running_ = true;
+    const BaseType_t created = xTaskCreate(taskEntry, "buttons", kStackButtons, this, kPriorityButtons, &taskHandle_);
     if (created != pdPASS) {
-        buttonsTaskHandle = nullptr;
+        taskHandle_ = nullptr;
         Serial.println("[BTN] task create failed");
     }
+    return true;
 }
 
-void buttonsTask(void*)
+void ButtonModule::Stop()
 {
-    while (true) {
-        buttonsRun();
+    running_ = false;
+    if (taskHandle_) {
+        vTaskDelete(taskHandle_);
+        taskHandle_ = nullptr;
+    }
+}
+
+bool ButtonModule::Control(const ModuleControl&) { return false; }
+bool ButtonModule::Set(ModuleParam, int32_t) { return false; }
+bool ButtonModule::Get(ModuleParam, int32_t&) const { return false; }
+
+void ButtonModule::taskEntry(void* context)
+{
+    auto* self = static_cast<ButtonModule*>(context);
+    while (self->running_) {
+        self->run();
         vTaskDelay(pdMS_TO_TICKS(5));
     }
+    vTaskDelete(nullptr);
 }
 
-void buttonsRun()
+void ButtonModule::run()
 {
     ButtonKey key = ButtonKey::None;
-    const ButtonEvent event = updateButton(key);
-    if (event == ButtonEvent::None) {
-        return;
-    }
+    const ButtonEvent event = update(key);
+    if (event == ButtonEvent::None) return;
 
     if (event == ButtonEvent::Long && key == ButtonKey::Pause) {
-        toggleAudioOutput();
+        if (callbacks_.onAudioToggle) callbacks_.onAudioToggle();
         return;
     }
     if (event == ButtonEvent::Long && key == ButtonKey::Next) {
-        toggleImageSlideshow();
+        if (callbacks_.onSlideshowToggle) callbacks_.onSlideshowToggle();
         return;
     }
-
     if (key == ButtonKey::Mode) {
-        switchMode();
-        return;
-    }
-
-    if (key == ButtonKey::Prev) {
-        prevItem();
+        if (callbacks_.onMode) callbacks_.onMode();
+    } else if (key == ButtonKey::Prev) {
+        if (callbacks_.onPrevious) callbacks_.onPrevious();
     } else if (key == ButtonKey::Pause) {
-        togglePause();
+        if (callbacks_.onPause) callbacks_.onPause();
     } else if (key == ButtonKey::Next) {
-        nextItem();
+        if (callbacks_.onNext) callbacks_.onNext();
     }
 }
 
-ButtonKey readButtonRaw()
+ButtonKey ButtonModule::readRaw()
 {
     const int value = analogRead(TrainBoard::Buttons::ANALOG_BUTTON);
-    const uint32_t now = millis();
-    if (now - lastButtonAdcLogAt >= 1000) {
-        lastButtonAdcLogAt = now;
-        Serial.printf("[BTN] adc=%d\r\n", value);
-    }
-
-    if (value < 250) {
-        return ButtonKey::None;
-    }
-    if (value < 750) {
-        return ButtonKey::Prev;
-    }
-    if (value < 1250) {
-        return ButtonKey::Pause;
-    }
-    if (value < 1850) {
-        return ButtonKey::Next;
-    }
-    if (value < 2700) {
-        return ButtonKey::Mode;
-    }
+    lastAdcValue_ = value;
+    if (value < 250) return ButtonKey::None;
+    if (value < 750) return ButtonKey::Prev;
+    if (value < 1250) return ButtonKey::Pause;
+    if (value < 1850) return ButtonKey::Next;
+    if (value < 2700) return ButtonKey::Mode;
     return ButtonKey::None;
 }
 
-ButtonEvent updateButton(ButtonKey& keyOut)
+ButtonEvent ButtonModule::update(ButtonKey& keyOut)
 {
     const uint32_t now = millis();
-    const ButtonKey raw = readButtonRaw();
-
-    if (raw != buttonState.lastRaw) {
-        buttonState.lastRaw = raw;
-        buttonState.rawChangedAt = now;
+    const ButtonKey raw = readRaw();
+    if (raw != state_.lastRaw) {
+        state_.lastRaw = raw;
+        state_.rawChangedAt = now;
     }
-
-    if (now - buttonState.rawChangedAt < kButtonDebounceMs) {
-        return ButtonEvent::None;
-    }
-
-    if (raw != buttonState.stable) {
-        const ButtonKey old = buttonState.stable;
-        buttonState.stable = raw;
-
+    if (now - state_.rawChangedAt < kButtonDebounceMs) return ButtonEvent::None;
+    if (raw != state_.stable) {
+        const ButtonKey old = state_.stable;
+        state_.stable = raw;
+        Serial.printf("[BTN] key=%s adc=%d\r\n", buttonKeyName(raw), lastAdcValue_);
         if (raw != ButtonKey::None) {
-            buttonState.pressedAt = now;
-            buttonState.longSent = false;
-        } else if (old != ButtonKey::None && !buttonState.longSent) {
+            state_.pressedAt = now;
+            state_.longSent = false;
+        } else if (old != ButtonKey::None && !state_.longSent) {
             keyOut = old;
             return ButtonEvent::Short;
         }
     }
-
-    if (buttonState.stable != ButtonKey::None &&
-        !buttonState.longSent &&
-        now - buttonState.pressedAt >= kLongPressMs) {
-        buttonState.longSent = true;
-        keyOut = buttonState.stable;
+    if (state_.stable != ButtonKey::None && !state_.longSent && now - state_.pressedAt >= kLongPressMs) {
+        state_.longSent = true;
+        keyOut = state_.stable;
         return ButtonEvent::Long;
     }
-
     return ButtonEvent::None;
 }
 

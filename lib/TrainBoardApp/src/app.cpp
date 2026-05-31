@@ -2,245 +2,162 @@
 #include "audio/audio.h"
 #include "buffers/buffers.h"
 #include "buttons/buttons.h"
-#include "common/task_config.h"
-#include "common/utils.h"
+#include "clock/clock.h"
+#include "codec/codec.h"
+#include "core/module.h"
 #include "display/display.h"
 #include "image/image.h"
 #include "log/log.h"
 #include "storage/storage.h"
 #include "video/video.h"
 
-#include <SD_MMC.h>
-
 namespace TrainBoardAppInternal {
 
-char videoFiles[kMaxMediaFiles][kMaxPathLength];
-char imageFiles[kMaxMediaFiles][kMaxPathLength];
-size_t videoFileCount = 0;
-size_t imageFileCount = 0;
-PlayMode playMode = PlayMode::Video;
-bool playbackPaused = false;
-uint32_t lastMediaFrameAt = 0;
-TaskHandle_t playbackTaskHandle = nullptr;
-TaskHandle_t playbackReadTaskHandle = nullptr;
+TrainBoardApp trainBoardApp;
 
-void playbackSetup(bool sdReady)
+namespace {
+void onMode() { trainBoardApp.switchMode(); }
+void onPrevious() { trainBoardApp.previous(); }
+void onNext() { trainBoardApp.next(); }
+void onPause() { trainBoardApp.togglePause(); }
+void onAudioToggle() { trainBoardApp.toggleAudio(); }
+void onSlideshowToggle() { trainBoardApp.toggleSlideshow(); }
+}
+
+void TrainBoardApp::Setup()
 {
-    buffersSetup();
-    videoPlaybackResourcesSetup();
-    imagePlaybackResourcesSetup();
-
-    if (sdReady) {
-        scanMediaDir(kVideoDir, videoFiles, videoFileCount, true);
-        scanMediaDir(kImageDir, imageFiles, imageFileCount, false);
+    Serial.begin(115200);
+    const uint32_t start = millis();
+    while (!Serial && millis() - start < 2000) {
+        delay(10);
     }
 
-    if (videoFileCount > 0) {
-        playMode = PlayMode::Video;
-        videoPlaybackSetup(0);
-    } else if (imageFileCount > 0) {
-        playMode = PlayMode::Image;
-        imagePlaybackSetup(0);
+    Serial.println();
+    Serial.println("TRAINBOARD media player");
+
+    core.context().sdReady = SDStorage::setup();
+    if (!Hub75Display::setup()) {
+        while (true) delay(1000);
+    }
+    if (!psBuffer.setup()) {
+        while (true) delay(1000);
+    }
+    if (!Codec::setup()) {
+        while (true) delay(1000);
+    }
+
+    buttonModule.setCallbacks({
+        onMode,
+        onPrevious,
+        onNext,
+        onPause,
+        onAudioToggle,
+        onSlideshowToggle,
+    });
+
+    core.Register(audioPlayer);
+    core.Register(videoPlayer);
+    core.Register(imageSlider);
+    core.Register(clockModule);
+    core.Register(buttonModule);
+    core.Register(loggerModule);
+
+    core.Setup();
+    activateInitialMode();
+    core.Start();
+
+    Serial.printf("[RUN] display=%ux%u fps=%u audio=%s\r\n",
+                  kMatrixWidth,
+                  kMatrixHeight,
+                  1000 / kFrameMs,
+                  kAudioEnabled ? (audioPlayer.ready() ? "OK" : "OFF") : "DISABLED");
+    if (audioPlayer.ready()) {
+        Serial.printf("[AUDIO] buffer=%u/%u bytes output=%s\r\n",
+                      static_cast<unsigned>(audioPlayer.bufferUsed()),
+                      static_cast<unsigned>(kAudioRingBytes),
+                      audioPlayer.outputEnabled() ? "ON" : "OFF");
+    }
+}
+
+void TrainBoardApp::Loop()
+{
+    vTaskDelete(nullptr);
+}
+
+void TrainBoardApp::activateInitialMode()
+{
+    if (videoPlayer.hasFiles()) {
+        activateMode(PlayMode::Video);
+    } else if (imageSlider.hasFiles()) {
+        activateMode(PlayMode::Image);
     } else {
-        display->fillScreen(cBlack);
+        Hub75Display::clear();
         Serial.println("[PLAYBACK] no files in /videos or /images");
     }
 }
 
-void playbackStartTasks()
+void TrainBoardApp::activateMode(PlayMode mode)
 {
-    const BaseType_t readCreated = xTaskCreate(playbackReadTask,
-                                               "playback_read",
-                                               8192,
-                                               nullptr,
-                                               kPriorityAudioDecode,
-                                               &playbackReadTaskHandle);
-    if (readCreated != pdPASS) {
-        playbackReadTaskHandle = nullptr;
-        Serial.println("[PLAYBACK] read task create failed");
-    }
-
-    const BaseType_t created = xTaskCreatePinnedToCore(playbackTask,
-                                                       "animation",
-                                                       8192,
-                                                       nullptr,
-                                                       kPriorityRealtime,
-                                                       &playbackTaskHandle,
-                                                       kCoreAnimation);
-    if (created != pdPASS) {
-        playbackTaskHandle = nullptr;
-        Serial.println("[PLAYBACK] animation task create failed");
-    }
+    mode_ = mode;
+    videoPlayer.Control({ModuleCommand::ToggleMode, mode == PlayMode::Video ? 1U : 0U});
+    imageSlider.Control({ModuleCommand::ToggleMode, mode == PlayMode::Image ? 1U : 0U});
+    Serial.printf("[MODE] %s\r\n", mode == PlayMode::Video ? "video" : "image");
 }
 
-void playbackTask(void*)
+void TrainBoardApp::switchMode()
 {
-    while (true) {
-        playbackRun();
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+    paused_ = false;
+    audioPlayer.beep(1200);
+    activateMode(mode_ == PlayMode::Video ? PlayMode::Image : PlayMode::Video);
 }
 
-void playbackReadTask(void*)
+void TrainBoardApp::next()
 {
-    while (true) {
-        videoReadRun();
-        imagePreloadRun();
-        vTaskDelay(pdMS_TO_TICKS(2));
-    }
-}
-
-void playbackRun()
-{
-    if (playbackPaused) {
-        return;
-    }
-
-    if (playMode == PlayMode::Video) {
-        videoPlaybackRun();
+    if (mode_ == PlayMode::Video) {
+        videoPlayer.Control({ModuleCommand::Next, 0});
     } else {
-        imagePlaybackRun();
+        imageSlider.Control({ModuleCommand::Next, 0});
     }
+    audioPlayer.beep(880);
 }
 
-void addMediaFile(char files[][kMaxPathLength], size_t& count, const char* dirPath, const char* name)
+void TrainBoardApp::previous()
 {
-    if (count >= kMaxMediaFiles) {
-        return;
-    }
-
-    if (name[0] == '/') {
-        snprintf(files[count], kMaxPathLength, "%s", name);
+    if (mode_ == PlayMode::Video) {
+        videoPlayer.Control({ModuleCommand::Previous, 0});
     } else {
-        snprintf(files[count], kMaxPathLength, "%s/%s", dirPath, name);
+        imageSlider.Control({ModuleCommand::Previous, 0});
     }
-    ++count;
+    audioPlayer.beep(440);
 }
 
-void scanMediaDir(const char* dirPath, char files[][kMaxPathLength], size_t& count, bool videos)
+void TrainBoardApp::togglePause()
 {
-    count = 0;
-    File dir = SD_MMC.open(dirPath);
-    if (!dir || !dir.isDirectory()) {
-        Serial.printf("[PLAYBACK] missing dir: %s\r\n", dirPath);
-        return;
-    }
-
-    while (true) {
-        File entry = dir.openNextFile();
-        if (!entry) {
-            break;
-        }
-        if (!entry.isDirectory()) {
-            const char* name = entry.name();
-            if (videos) {
-                if (endsWithIgnoreCase(name, ".tbv") ||
-                    endsWithIgnoreCase(name, ".mjpg") ||
-                    endsWithIgnoreCase(name, ".mjpeg")) {
-                    addMediaFile(files, count, dirPath, name);
-                }
-            } else {
-                if (endsWithIgnoreCase(name, ".565") ||
-                    endsWithIgnoreCase(name, ".rgb565") ||
-                    endsWithIgnoreCase(name, ".jpg") ||
-                    endsWithIgnoreCase(name, ".jpeg") ||
-                    endsWithIgnoreCase(name, ".png") ||
-                    endsWithIgnoreCase(name, ".tbv")) {
-                    addMediaFile(files, count, dirPath, name);
-                }
-            }
-        }
-        entry.close();
-    }
-    dir.close();
-
-    Serial.printf("[PLAYBACK] %s count=%u\r\n", dirPath, static_cast<unsigned>(count));
+    paused_ = !paused_;
+    videoPlayer.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+    imageSlider.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+    audioPlayer.beep(660);
+    Serial.printf("[PLAYBACK] %s\r\n", paused_ ? "pause" : "play");
 }
 
-void switchMode()
+void TrainBoardApp::toggleAudio()
 {
-    if (playMode == PlayMode::Video) {
-        videoPlaybackStop();
-        playMode = PlayMode::Image;
-    } else {
-        imagePlaybackStop();
-        playMode = PlayMode::Video;
-    }
-    playbackPaused = false;
-    lastMediaFrameAt = 0;
-    startBeep(1200);
-    Serial.printf("[MODE] %s\r\n", playMode == PlayMode::Video ? "video" : "image");
-    if (playMode == PlayMode::Video) {
-        videoPlaybackSetup(videoIndex);
-    } else {
-        imagePlaybackSetup(imageIndex, 1);
-    }
+    audioPlayer.Control({ModuleCommand::ToggleOutput, 0});
 }
 
-void nextItem()
+void TrainBoardApp::toggleSlideshow()
 {
-    if (playMode == PlayMode::Video && videoFileCount > 0) {
-        videoPlaybackSetup(videoIndex + 1);
-    } else if (playMode == PlayMode::Image && imageFileCount > 0) {
-        imagePlaybackSetup(imageIndex + 1, 1);
-    }
-    startBeep(880);
-}
-
-void prevItem()
-{
-    if (playMode == PlayMode::Video && videoFileCount > 0) {
-        videoPlaybackSetup((videoIndex + videoFileCount - 1) % videoFileCount);
-    } else if (playMode == PlayMode::Image && imageFileCount > 0) {
-        imagePlaybackSetup((imageIndex + imageFileCount - 1) % imageFileCount, -1);
-    }
-    startBeep(440);
-}
-
-void togglePause()
-{
-    playbackPaused = !playbackPaused;
-    startBeep(660);
-    Serial.printf("[PLAYBACK] %s\r\n", playbackPaused ? "pause" : "play");
+    imageSlider.Control({ModuleCommand::ToggleSlideshow, 0});
 }
 
 }  // namespace TrainBoardAppInternal
 
 void trainboardSetup()
 {
-    TrainBoardAppInternal::Serial.begin(115200);
-    const uint32_t start = millis();
-    while (!TrainBoardAppInternal::Serial && millis() - start < 2000) {
-        delay(10);
-    }
-
-    TrainBoardAppInternal::Serial.println();
-    TrainBoardAppInternal::Serial.println("TRAINBOARD media player");
-
-    TrainBoardAppInternal::buttonsSetup();
-    const bool sdReady = TrainBoardAppInternal::storageSetup();
-    TrainBoardAppInternal::displaySetup();
-    TrainBoardAppInternal::playbackSetup(sdReady);
-    TrainBoardAppInternal::audioSetup(sdReady);
-    TrainBoardAppInternal::buttonsStartTask();
-    TrainBoardAppInternal::playbackStartTasks();
-
-    TrainBoardAppInternal::Serial.printf("[RUN] display=%ux%u fps=%u audio=%s\r\n",
-                                         TrainBoardAppInternal::kMatrixWidth,
-                                         TrainBoardAppInternal::kMatrixHeight,
-                                         1000 / TrainBoardAppInternal::kFrameMs,
-                                         TrainBoardAppInternal::kAudioEnabled ?
-                                             (TrainBoardAppInternal::audioReady ? "OK" : "OFF") :
-                                             "DISABLED");
-    if (TrainBoardAppInternal::audioReady) {
-        TrainBoardAppInternal::Serial.printf("[AUDIO] buffer=%u/%u bytes output=%s\r\n",
-                                             static_cast<unsigned>(TrainBoardAppInternal::ringUsedBytes()),
-                                             static_cast<unsigned>(TrainBoardAppInternal::kAudioRingBytes),
-                                             TrainBoardAppInternal::audioOutputEnabled ? "ON" : "OFF");
-    }
+    TrainBoardAppInternal::trainBoardApp.Setup();
 }
 
 void trainboardLoop()
 {
-    vTaskDelete(nullptr);
+    TrainBoardAppInternal::trainBoardApp.Loop();
 }

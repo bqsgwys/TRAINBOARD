@@ -7,16 +7,20 @@
 
 namespace TrainBoardAppInternal {
 
-extern MatrixPanel_I2S_DMA* display;
-extern uint16_t cBlack;
-extern uint16_t cRed;
-extern uint16_t cGreen;
-extern uint16_t cBlue;
-extern uint16_t cWhite;
-extern uint16_t cYellow;
-extern uint16_t cCyan;
-
-void displaySetup();
-void initDisplay();
+class Hub75Display {
+public:
+    static bool setup();
+    static MatrixPanel_I2S_DMA* panel();
+    static void clear();
+    static void drawFrame(const uint16_t* frame);
+    static void drawRows(int16_t y, const uint16_t* rows, uint16_t rowCount);
+    static uint16_t black();
+    static uint16_t red();
+    static uint16_t green();
+    static uint16_t blue();
+    static uint16_t white();
+    static uint16_t yellow();
+    static uint16_t cyan();
+};
 
 }  // namespace TrainBoardAppInternal

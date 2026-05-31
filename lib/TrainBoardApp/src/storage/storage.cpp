@@ -5,16 +5,16 @@
 
 namespace TrainBoardAppInternal {
 
-bool storageSetup()
+bool SDStorage::setup()
 {
-    const bool sdReady = mountSdCard();
+    const bool sdReady = mount();
     if (sdReady && kRunSdBenchmarkOnBoot) {
-        runSdBenchmark();
+        runBenchmark();
     }
     return sdReady;
 }
 
-bool mountSdCard()
+bool SDStorage::mount()
 {
     SD_MMC.setPins(TrainBoard::TfCard::CLK,
                    TrainBoard::TfCard::CMD,
@@ -154,7 +154,7 @@ void benchmarkWriteRead(size_t chunkBytes, size_t totalBytes)
     free(buffer);
 }
 
-void runSdBenchmark()
+void SDStorage::runBenchmark()
 {
     Serial.println("[SDTEST] boot SD benchmark, HUB75/I2S disabled");
     Serial.printf("[SDTEST] pins CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d\r\n",

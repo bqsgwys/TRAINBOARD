@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+#include "../core/module.h"
 #include "config.h"
 
 namespace TrainBoardAppInternal {
@@ -9,22 +10,47 @@ namespace TrainBoardAppInternal {
 enum class ButtonKey { None, Prev, Pause, Next, Mode };
 enum class ButtonEvent { None, Short, Long };
 
-struct ButtonState {
-    ButtonKey stable = ButtonKey::None;
-    ButtonKey lastRaw = ButtonKey::None;
-    uint32_t rawChangedAt = 0;
-    uint32_t pressedAt = 0;
-    bool longSent = false;
+struct ButtonCallbacks {
+    void (*onMode)() = nullptr;
+    void (*onPrevious)() = nullptr;
+    void (*onNext)() = nullptr;
+    void (*onPause)() = nullptr;
+    void (*onAudioToggle)() = nullptr;
+    void (*onSlideshowToggle)() = nullptr;
 };
 
-extern uint32_t lastButtonAdcLogAt;
-extern ButtonState buttonState;
-extern TaskHandle_t buttonsTaskHandle;
+class ButtonModule : public Module {
+public:
+    const char* name() const override { return "Button"; }
+    bool Setup(ModuleContext& context) override;
+    bool Start() override;
+    void Stop() override;
+    bool Control(const ModuleControl& control) override;
+    bool Set(ModuleParam param, int32_t value) override;
+    bool Get(ModuleParam param, int32_t& value) const override;
+    void setCallbacks(const ButtonCallbacks& callbacks) { callbacks_ = callbacks; }
+    void run();
 
-void buttonsSetup();
-void buttonsStartTask();
-void buttonsTask(void*);
-void buttonsRun();
-ButtonEvent updateButton(ButtonKey& keyOut);
+private:
+    struct State {
+        ButtonKey stable = ButtonKey::None;
+        ButtonKey lastRaw = ButtonKey::None;
+        uint32_t rawChangedAt = 0;
+        uint32_t pressedAt = 0;
+        bool longSent = false;
+    };
+
+    static void taskEntry(void* context);
+    ButtonKey readRaw();
+    ButtonEvent update(ButtonKey& keyOut);
+
+    State state_;
+    ButtonCallbacks callbacks_;
+    TaskHandle_t taskHandle_ = nullptr;
+    int lastAdcValue_ = 0;
+    volatile bool running_ = false;
+};
+
+extern ButtonModule buttonModule;
 
 }  // namespace TrainBoardAppInternal
