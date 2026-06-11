@@ -7,6 +7,7 @@ namespace TrainBoardAppInternal {
 enum class StoredPlayMode : uint8_t {
     Video = 0,
     Image = 1,
+    MusicAlarm = 2,
 };
 
 struct PlaybackRecord {

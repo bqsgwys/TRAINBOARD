@@ -1,4 +1,5 @@
 #include "app.h"
+#include "alarm/music_alarm.h"
 #include "audio/audio.h"
 #include "buffers/buffers.h"
 #include "buttons/buttons.h"
@@ -23,7 +24,8 @@ void onPrevious() { trainBoardApp.previous(); }
 void onNext() { trainBoardApp.next(); }
 void onPause() { trainBoardApp.togglePause(); }
 void onAudioToggle() { trainBoardApp.toggleAudio(); }
-void onSlideshowToggle() { trainBoardApp.toggleSlideshow(); }
+void onBrightnessDown() { trainBoardApp.brightnessDown(); }
+void onBrightnessUp() { trainBoardApp.brightnessUp(); }
 void onImageChanged() { trainBoardApp.requestPlaybackSave(true); }
 }
 
@@ -56,13 +58,15 @@ void TrainBoardApp::Setup()
         onNext,
         onPause,
         onAudioToggle,
-        onSlideshowToggle,
+        onBrightnessDown,
+        onBrightnessUp,
     });
     imageSlider.setChangeCallback(onImageChanged);
 
     core.Register(audioPlayer);
     core.Register(videoPlayer);
     core.Register(imageSlider);
+    core.Register(musicAlarmModule);
     core.Register(clockModule);
     core.Register(buttonModule);
     core.Register(loggerModule);
@@ -70,9 +74,9 @@ void TrainBoardApp::Setup()
     core.Setup();
     playbackRecord_ = PlaybackState::load();
     restorePlaybackRecord();
-    activateInitialMode();
     running_ = true;
     core.Start();
+    activateInitialMode();
     const BaseType_t stateCreated = xTaskCreate(stateTaskEntry, "app_state", kStackState, this, kPriorityLog, &stateTaskHandle_);
     if (stateCreated != pdPASS) {
         stateTaskHandle_ = nullptr;
@@ -108,15 +112,21 @@ void TrainBoardApp::activateInitialMode()
             activateMode(PlayMode::Image);
             return;
         }
+        if (playbackRecord_.mode == StoredPlayMode::MusicAlarm && audioPlayer.hasMusic()) {
+            activateMode(PlayMode::MusicAlarm);
+            return;
+        }
     }
 
     if (videoPlayer.hasFiles()) {
         activateMode(PlayMode::Video);
     } else if (imageSlider.hasFiles()) {
         activateMode(PlayMode::Image);
+    } else if (audioPlayer.hasMusic()) {
+        activateMode(PlayMode::MusicAlarm);
     } else {
         Hub75Display::clear();
-        Serial.println("[PLAYBACK] no files in /videos or /images");
+        Serial.println("[PLAYBACK] no files in /videos, /images, or /music");
     }
 }
 
@@ -125,7 +135,9 @@ void TrainBoardApp::activateMode(PlayMode mode)
     mode_ = mode;
     videoPlayer.Control({ModuleCommand::ToggleMode, mode == PlayMode::Video ? 1U : 0U});
     imageSlider.Control({ModuleCommand::ToggleMode, mode == PlayMode::Image ? 1U : 0U});
-    Serial.printf("[MODE] %s\r\n", mode == PlayMode::Video ? "video" : "image");
+    musicAlarmModule.Control({ModuleCommand::ToggleMode, mode == PlayMode::MusicAlarm ? 1U : 0U});
+    Serial.printf("[MODE] %s\r\n",
+                  mode == PlayMode::Video ? "video" : (mode == PlayMode::Image ? "image" : "music_alarm"));
     savePlaybackRecord(true);
 }
 
@@ -145,7 +157,8 @@ PlaybackRecord TrainBoardApp::makePlaybackRecord() const
 {
     PlaybackRecord record;
     record.valid = true;
-    record.mode = mode_ == PlayMode::Video ? StoredPlayMode::Video : StoredPlayMode::Image;
+    record.mode = mode_ == PlayMode::Video ? StoredPlayMode::Video
+                                           : (mode_ == PlayMode::Image ? StoredPlayMode::Image : StoredPlayMode::MusicAlarm);
     record.videoIndex = static_cast<uint32_t>(videoPlayer.currentIndex());
     record.videoFrame = videoPlayer.currentFrame();
     record.imageIndex = static_cast<uint32_t>(imageSlider.currentIndex());
@@ -181,18 +194,24 @@ void TrainBoardApp::stateTask()
 void TrainBoardApp::switchMode()
 {
     paused_ = false;
-    audioPlayer.beep(1200);
-    activateMode(mode_ == PlayMode::Video ? PlayMode::Image : PlayMode::Video);
+    if (mode_ == PlayMode::Video) {
+        activateMode(PlayMode::Image);
+    } else if (mode_ == PlayMode::Image) {
+        activateMode(PlayMode::MusicAlarm);
+    } else {
+        activateMode(PlayMode::Video);
+    }
 }
 
 void TrainBoardApp::next()
 {
     if (mode_ == PlayMode::Video) {
         videoPlayer.Control({ModuleCommand::Next, 0});
-    } else {
+    } else if (mode_ == PlayMode::Image) {
         imageSlider.Control({ModuleCommand::Next, 0});
+    } else {
+        musicAlarmModule.Control({ModuleCommand::Next, 0});
     }
-    audioPlayer.beep(880);
     savePlaybackRecord(true);
 }
 
@@ -200,19 +219,25 @@ void TrainBoardApp::previous()
 {
     if (mode_ == PlayMode::Video) {
         videoPlayer.Control({ModuleCommand::Previous, 0});
-    } else {
+    } else if (mode_ == PlayMode::Image) {
         imageSlider.Control({ModuleCommand::Previous, 0});
+    } else {
+        musicAlarmModule.Control({ModuleCommand::Previous, 0});
     }
-    audioPlayer.beep(440);
     savePlaybackRecord(true);
 }
 
 void TrainBoardApp::togglePause()
 {
     paused_ = !paused_;
-    videoPlayer.Set(ModuleParam::Paused, paused_ ? 1 : 0);
-    imageSlider.Set(ModuleParam::Paused, paused_ ? 1 : 0);
-    audioPlayer.beep(660);
+    if (mode_ == PlayMode::Video) {
+        videoPlayer.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+    } else if (mode_ == PlayMode::Image) {
+        imageSlider.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+    } else {
+        musicAlarmModule.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+    }
+    Hub75Display::showStatusIcon(paused_ ? StatusIcon::Pause : StatusIcon::Play);
     Serial.printf("[PLAYBACK] %s\r\n", paused_ ? "pause" : "play");
     savePlaybackRecord(true);
 }
@@ -220,6 +245,7 @@ void TrainBoardApp::togglePause()
 void TrainBoardApp::toggleAudio()
 {
     audioPlayer.Control({ModuleCommand::ToggleOutput, 0});
+    Hub75Display::showStatusIcon(audioPlayer.outputEnabled() ? StatusIcon::AudioOn : StatusIcon::AudioOff);
     savePlaybackRecord(true);
 }
 
@@ -227,6 +253,34 @@ void TrainBoardApp::toggleSlideshow()
 {
     imageSlider.Control({ModuleCommand::ToggleSlideshow, 0});
     savePlaybackRecord(true);
+}
+
+void TrainBoardApp::brightnessDown()
+{
+    if (mode_ == PlayMode::MusicAlarm) {
+        musicAlarmModule.previousTimezone();
+        Hub75Display::showTimezoneOffset(musicAlarmModule.timezoneOffsetHours());
+        return;
+    }
+    const uint8_t before = Hub75Display::brightness();
+    Hub75Display::adjustBrightness(-static_cast<int16_t>(kBrightnessStep));
+    if (Hub75Display::brightness() != before) {
+        Hub75Display::showStatusIcon(StatusIcon::BrightnessDown);
+    }
+}
+
+void TrainBoardApp::brightnessUp()
+{
+    if (mode_ == PlayMode::MusicAlarm) {
+        musicAlarmModule.nextTimezone();
+        Hub75Display::showTimezoneOffset(musicAlarmModule.timezoneOffsetHours());
+        return;
+    }
+    const uint8_t before = Hub75Display::brightness();
+    Hub75Display::adjustBrightness(kBrightnessStep);
+    if (Hub75Display::brightness() != before) {
+        Hub75Display::showStatusIcon(StatusIcon::BrightnessUp);
+    }
 }
 
 }  // namespace TrainBoardAppInternal

@@ -34,6 +34,7 @@ private:
     void scan();
     bool loadToBuffer(size_t index, uint16_t* target);
     void drawVerticalTransition(const uint16_t* fromFrame, const uint16_t* toFrame, int8_t direction);
+    bool sameNameMp3Path(size_t index, char* path, size_t pathSize) const;
     void next();
     void previous();
 
@@ -45,6 +46,8 @@ private:
     bool preloadReady_ = false;
     size_t preloadIndex_ = 0;
     uint32_t lastFrameAt_ = 0;
+    uint32_t audioFinishedAt_ = 0;
+    bool waitingForAudio_ = false;
     TaskHandle_t taskHandle_ = nullptr;
     TaskHandle_t preloadTaskHandle_ = nullptr;
     volatile bool active_ = false;

@@ -7,6 +7,15 @@
 
 namespace TrainBoardAppInternal {
 
+enum class StatusIcon : uint8_t {
+    Play,
+    Pause,
+    AudioOn,
+    AudioOff,
+    BrightnessDown,
+    BrightnessUp,
+};
+
 class Hub75Display {
 public:
     static bool setup();
@@ -14,6 +23,10 @@ public:
     static void clear();
     static void drawFrame(const uint16_t* frame);
     static void drawRows(int16_t y, const uint16_t* rows, uint16_t rowCount);
+    static void adjustBrightness(int16_t delta);
+    static uint8_t brightness();
+    static void showStatusIcon(StatusIcon icon);
+    static void showTimezoneOffset(int8_t offsetHours);
     static uint16_t black();
     static uint16_t red();
     static uint16_t green();

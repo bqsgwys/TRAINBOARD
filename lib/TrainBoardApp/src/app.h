@@ -6,7 +6,7 @@
 
 namespace TrainBoardAppInternal {
 
-enum class PlayMode { Video, Image };
+enum class PlayMode { Video, Image, MusicAlarm };
 
 class TrainBoardApp {
 public:
@@ -18,6 +18,8 @@ public:
     void togglePause();
     void toggleAudio();
     void toggleSlideshow();
+    void brightnessDown();
+    void brightnessUp();
     void requestPlaybackSave(bool immediate);
 
 private:

@@ -72,8 +72,12 @@ void ButtonModule::run()
         if (callbacks_.onAudioToggle) callbacks_.onAudioToggle();
         return;
     }
+    if (event == ButtonEvent::Long && key == ButtonKey::Prev) {
+        if (callbacks_.onBrightnessDown) callbacks_.onBrightnessDown();
+        return;
+    }
     if (event == ButtonEvent::Long && key == ButtonKey::Next) {
-        if (callbacks_.onSlideshowToggle) callbacks_.onSlideshowToggle();
+        if (callbacks_.onBrightnessUp) callbacks_.onBrightnessUp();
         return;
     }
     if (key == ButtonKey::Mode) {
@@ -92,10 +96,10 @@ ButtonKey ButtonModule::readRaw()
     const int value = analogRead(TrainBoard::Buttons::ANALOG_BUTTON);
     lastAdcValue_ = value;
     if (value < 250) return ButtonKey::None;
-    if (value < 750) return ButtonKey::Prev;
-    if (value < 1250) return ButtonKey::Pause;
-    if (value < 1850) return ButtonKey::Next;
-    if (value < 2700) return ButtonKey::Mode;
+    if (value < 750) return ButtonKey::Mode;
+    if (value < 1250) return ButtonKey::Next;
+    if (value < 1850) return ButtonKey::Pause;
+    if (value < 2700) return ButtonKey::Prev;
     return ButtonKey::None;
 }
 

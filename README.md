@@ -86,11 +86,17 @@ The PlatformIO environment builds with GNU C++17 and `-O2`.
   legacy.tbv
 /images
   image.png
+  image.mp3
   image.jpg
   frame.565
-/example.mp3 or /example.wav
+/music
+  alarm.mp3
 /wifi.conf
 ```
+
+`/images/<same-name>.mp3` is optional image-specific audio. When the slideshow shows the matching image, the MP3 plays and the next image is delayed until playback finishes plus 3 seconds.
+
+`/music/*.mp3` is used by music alarm mode while the display shows the current time. Audio output is still toggled by long-pressing Pause.
 
 `/wifi.conf` uses two lines:
 

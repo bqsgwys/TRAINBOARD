@@ -5,6 +5,7 @@
 #include <driver/i2s.h>
 #include <minimp3.h>
 
+#include "../common/media_config.h"
 #include "../core/module.h"
 #include "config.h"
 
@@ -35,6 +36,17 @@ public:
     uint32_t currentByteOffset() const { return audioByteOffset_; }
     void setResumeByteOffset(uint32_t offset) { resumeByteOffset_ = offset; }
     size_t bufferUsed() const;
+    bool playMp3File(const char* path, bool loop);
+    bool playMusic();
+    bool nextMusic();
+    bool previousMusic();
+    void stopPlayback();
+    bool playbackFinished() const { return playbackFinished_; }
+    bool hasMusic() const { return musicCount_ > 0; }
+    bool musicPlaying() const { return outputEnabled_ && tasksRunning_ && !playbackFinished_ && !playbackPaused_; }
+    bool playbackPaused() const { return playbackPaused_; }
+    void setPlaybackPaused(bool paused);
+    bool copyCurrentMusicTitle(char* title, size_t titleSize) const;
 
 private:
     static void audioTaskEntry(void* context);
@@ -43,10 +55,16 @@ private:
     bool initI2S(uint32_t sampleRate);
     bool prepareWav();
     bool prepareMp3();
+    bool prepareMp3Path(const char* path);
     bool allocateRing();
     bool allocateDecodeBuffers();
     bool startTasks();
     void stopTasks();
+    void stopDecodeTask();
+    void flushAudioBuffers();
+    void scanMusic();
+    bool startCurrentPlayback();
+    bool advanceMusic(int8_t direction);
     bool parseWav(File& file, WavInfo& info);
     void audioTask();
     void wavTask();
@@ -66,17 +84,26 @@ private:
     bool ready_ = false;
     bool prepared_ = false;
     volatile bool outputEnabled_ = false;
+    volatile bool playbackPaused_ = false;
     bool i2sInstalled_ = false;
     TaskHandle_t audioTaskHandle_ = nullptr;
     TaskHandle_t decodeTaskHandle_ = nullptr;
     volatile bool running_ = false;
-    bool tasksRunning_ = false;
+    volatile bool tasksRunning_ = false;
     volatile uint32_t underflows_ = 0;
     volatile uint32_t sdReadRetries_ = 0;
     volatile uint32_t sdBytesTotal_ = 0;
     volatile uint32_t audioBytesTotal_ = 0;
     volatile uint32_t audioByteOffset_ = 0;
     uint32_t resumeByteOffset_ = 0;
+    char currentMp3Path_[kMaxPathLength] = {};
+    char musicFiles_[kMaxMediaFiles][kMaxPathLength] = {};
+    size_t musicCount_ = 0;
+    size_t musicIndex_ = 0;
+    volatile bool loopPlayback_ = true;
+    volatile bool playbackFinished_ = false;
+    volatile bool decodeFinished_ = false;
+    volatile bool musicPlaylistMode_ = false;
     volatile uint32_t beepSamplesRemaining_ = 0;
     volatile uint32_t beepHalfPeriodSamples_ = 80;
     volatile uint32_t beepEvents_ = 0;

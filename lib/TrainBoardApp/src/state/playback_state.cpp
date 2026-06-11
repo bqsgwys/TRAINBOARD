@@ -28,7 +28,7 @@ constexpr char kVideoFrameKey[] = "pb_vfrm";
 constexpr char kImageIndexKey[] = "pb_img";
 constexpr char kAudioOffsetKey[] = "pb_aoff";
 constexpr char kSlideshowKey[] = "pb_slide";
-constexpr uint8_t kCurrentVersion = 2;
+constexpr uint8_t kCurrentVersion = 3;
 constexpr uint32_t kSaveDebounceMs = 1500;
 
 bool sameRecord(const PlaybackRecord& a, const PlaybackRecord& b)
@@ -96,9 +96,14 @@ PlaybackRecord PlaybackState::load()
 
     record.valid = gPrefs.getBool(kValidKey, false);
     const uint8_t version = gPrefs.getUChar(kVersionKey, 0);
-    record.mode = gPrefs.getUChar(kModeKey, static_cast<uint8_t>(StoredPlayMode::Video)) == static_cast<uint8_t>(StoredPlayMode::Image)
-                      ? StoredPlayMode::Image
-                      : StoredPlayMode::Video;
+    const uint8_t storedMode = gPrefs.getUChar(kModeKey, static_cast<uint8_t>(StoredPlayMode::Video));
+    if (storedMode == static_cast<uint8_t>(StoredPlayMode::MusicAlarm)) {
+        record.mode = StoredPlayMode::MusicAlarm;
+    } else if (storedMode == static_cast<uint8_t>(StoredPlayMode::Image)) {
+        record.mode = StoredPlayMode::Image;
+    } else {
+        record.mode = StoredPlayMode::Video;
+    }
     record.videoIndex = gPrefs.getUInt(kVideoIndexKey, 0);
     record.videoFrame = gPrefs.getUInt(kVideoFrameKey, 0);
     record.imageIndex = gPrefs.getUInt(kImageIndexKey, 0);
@@ -108,7 +113,7 @@ PlaybackRecord PlaybackState::load()
 
     if (record.valid) {
         Serial.printf("[STATE] restore mode=%s video=%lu frame=%lu image=%lu audio=%lu slideshow=%s\r\n",
-                      record.mode == StoredPlayMode::Video ? "video" : "image",
+                      record.mode == StoredPlayMode::Video ? "video" : (record.mode == StoredPlayMode::Image ? "image" : "music_alarm"),
                       static_cast<unsigned long>(record.videoIndex),
                       static_cast<unsigned long>(record.videoFrame),
                       static_cast<unsigned long>(record.imageIndex),
@@ -139,7 +144,7 @@ bool PlaybackState::save(const PlaybackRecord& record)
     if (ok) {
         gLast = record;
         Serial.printf("[STATE] save mode=%s video=%lu frame=%lu image=%lu audio=%lu slideshow=%s\r\n",
-                      record.mode == StoredPlayMode::Video ? "video" : "image",
+                      record.mode == StoredPlayMode::Video ? "video" : (record.mode == StoredPlayMode::Image ? "image" : "music_alarm"),
                       static_cast<unsigned long>(record.videoIndex),
                       static_cast<unsigned long>(record.videoFrame),
                       static_cast<unsigned long>(record.imageIndex),

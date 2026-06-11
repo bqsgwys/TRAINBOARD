@@ -145,12 +145,17 @@ void VideoPlayer::scan()
         if (!entry.isDirectory()) {
             const char* name = entry.name();
             if (endsWithIgnoreCase(name, ".tbv") || endsWithIgnoreCase(name, ".mjpg") || endsWithIgnoreCase(name, ".mjpeg")) {
+                int pathLength = 0;
                 if (name[0] == '/') {
-                    snprintf(files_[fileCount_], kMaxPathLength, "%s", name);
+                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s", name);
                 } else {
-                    snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", kVideoDir, name);
+                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", kVideoDir, name);
                 }
-                ++fileCount_;
+                if (pathLength < 0 || static_cast<size_t>(pathLength) >= kMaxPathLength) {
+                    Serial.printf("[VIDEO] path too long: %s\r\n", name);
+                } else {
+                    ++fileCount_;
+                }
             }
         }
         entry.close();

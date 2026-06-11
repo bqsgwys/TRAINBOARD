@@ -105,6 +105,7 @@ void ClockModule::task()
         }
     }
     while (running_) {
+        reconcileSystemWithRtc();
         const uint32_t uptime = millis();
         const uint32_t epoch = nowEpoch();
         if (epoch > kValidEpoch && nextNtpSyncEpoch_ > 0 && epoch >= nextNtpSyncEpoch_) {
@@ -161,6 +162,34 @@ bool ClockModule::loadRtcToSystem()
                   now.hour(),
                   now.minute(),
                   now.second());
+    return true;
+}
+
+bool ClockModule::reconcileSystemWithRtc()
+{
+    if (!rtcReady_ || !rtcTimeValid_) {
+        return false;
+    }
+
+    const uint32_t rtcEpoch = rtc_.now().unixtime();
+    const uint32_t systemEpoch = nowEpoch();
+    if (rtcEpoch <= kValidEpoch) {
+        rtcTimeValid_ = false;
+        Serial.println("[RTC] invalid during minute check");
+        return false;
+    }
+
+    const int64_t difference =
+        static_cast<int64_t>(rtcEpoch) - static_cast<int64_t>(systemEpoch);
+    if (difference >= -1 && difference <= 1) {
+        return true;
+    }
+
+    timeval tv = {};
+    tv.tv_sec = rtcEpoch;
+    settimeofday(&tv, nullptr);
+    Serial.printf("[RTC] minute correction delta=%llds\r\n",
+                  static_cast<long long>(difference));
     return true;
 }
 

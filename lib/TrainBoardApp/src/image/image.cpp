@@ -13,6 +13,10 @@ namespace TrainBoardAppInternal {
 
 ImageSlider imageSlider;
 
+namespace {
+constexpr uint32_t kImageAudioPostDelayMs = 3000;
+}
+
 bool ImageSlider::Setup(ModuleContext& context)
 {
     if (context.sdReady) {
@@ -60,7 +64,6 @@ bool ImageSlider::Control(const ModuleControl& control)
     case ModuleCommand::ToggleSlideshow:
         slideshowEnabled_ = !slideshowEnabled_;
         lastFrameAt_ = millis();
-        audioPlayer.beep(slideshowEnabled_ ? 1400 : 520);
         Serial.printf("[IMAGE] slideshow %s\r\n", slideshowEnabled_ ? "ON" : "OFF");
         return true;
     case ModuleCommand::ToggleMode:
@@ -155,12 +158,17 @@ void ImageSlider::scan()
                 endsWithIgnoreCase(name, ".jpeg") ||
                 endsWithIgnoreCase(name, ".png") ||
                 endsWithIgnoreCase(name, ".tbv")) {
+                int pathLength = 0;
                 if (name[0] == '/') {
-                    snprintf(files_[fileCount_], kMaxPathLength, "%s", name);
+                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s", name);
                 } else {
-                    snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", kImageDir, name);
+                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", kImageDir, name);
                 }
-                ++fileCount_;
+                if (pathLength < 0 || static_cast<size_t>(pathLength) >= kMaxPathLength) {
+                    Serial.printf("[IMAGE] path too long: %s\r\n", name);
+                } else {
+                    ++fileCount_;
+                }
             }
         }
         entry.close();
@@ -259,11 +267,49 @@ bool ImageSlider::show(size_t index, int8_t transitionDirection)
         psBuffer.drawFrame();
     }
     lastFrameAt_ = millis();
+    waitingForAudio_ = false;
+    audioFinishedAt_ = 0;
+    audioPlayer.stopPlayback();
+    char mp3Path[kMaxPathLength] = {};
+    if (sameNameMp3Path(index_, mp3Path, sizeof(mp3Path)) && audioPlayer.outputEnabled()) {
+        Serial.printf("[IMAGE] audio %s\r\n", mp3Path);
+        waitingForAudio_ = audioPlayer.playMp3File(mp3Path, false);
+    }
     Serial.printf("[IMAGE] %s\r\n", files_[index_]);
     if (changeCallback_) {
         changeCallback_();
     }
     return true;
+}
+
+bool ImageSlider::sameNameMp3Path(size_t index, char* path, size_t pathSize) const
+{
+    if (!path || pathSize == 0 || fileCount_ == 0) {
+        return false;
+    }
+    const char* source = files_[index % fileCount_];
+    const char* dot = strrchr(source, '.');
+    if (!dot) {
+        return false;
+    }
+    const size_t prefixLen = static_cast<size_t>(dot - source);
+    if (prefixLen + 4 >= pathSize) {
+        return false;
+    }
+    memcpy(path, source, prefixLen);
+    strcpy(path + prefixLen, ".mp3");
+    File file = SD_MMC.open(path, FILE_READ);
+    if (file) {
+        file.close();
+        return true;
+    }
+    strcpy(path + prefixLen, ".MP3");
+    file = SD_MMC.open(path, FILE_READ);
+    if (file) {
+        file.close();
+        return true;
+    }
+    return false;
 }
 
 void ImageSlider::run()
@@ -272,6 +318,14 @@ void ImageSlider::run()
     const uint32_t now = millis();
     if (lastFrameAt_ == 0) {
         show(index_);
+    } else if (slideshowEnabled_ && waitingForAudio_) {
+        if (audioPlayer.playbackFinished()) {
+            if (audioFinishedAt_ == 0) {
+                audioFinishedAt_ = now;
+            } else if (now - audioFinishedAt_ >= kImageAudioPostDelayMs) {
+                show(index_ + 1, 1);
+            }
+        }
     } else if (slideshowEnabled_ && now - lastFrameAt_ >= kImageHoldMs) {
         show(index_ + 1, 1);
     }

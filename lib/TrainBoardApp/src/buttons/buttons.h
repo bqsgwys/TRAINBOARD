@@ -16,7 +16,8 @@ struct ButtonCallbacks {
     void (*onNext)() = nullptr;
     void (*onPause)() = nullptr;
     void (*onAudioToggle)() = nullptr;
-    void (*onSlideshowToggle)() = nullptr;
+    void (*onBrightnessDown)() = nullptr;
+    void (*onBrightnessUp)() = nullptr;
 };
 
 class ButtonModule : public Module {

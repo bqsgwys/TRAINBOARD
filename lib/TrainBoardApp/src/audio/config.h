@@ -11,6 +11,7 @@ namespace TrainBoardAppInternal {
 
 constexpr char kWavPath[] = "/example.wav";
 constexpr char kMp3Path[] = "/example.mp3";
+constexpr char kMusicDir[] = "/music";
 constexpr bool kAudioEnabled = TRAINBOARD_AUDIO_ENABLED != 0;
 constexpr bool kUseMp3Audio = true;
 constexpr i2s_port_t kAudioPort = I2S_NUM_1;

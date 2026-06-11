@@ -43,11 +43,11 @@ bool AudioPlayer::Setup(ModuleContext& context)
     }
 
     if (context.sdReady) {
-        prepared_ = kUseMp3Audio ? prepareMp3() : prepareWav();
+        scanMusic();
     }
 
-    if (prepared_) {
-        ready_ = initI2S(sampleRate_);
+    if (allocateDecodeBuffers()) {
+        ready_ = initI2S(44100);
     } else {
         Serial.println("[AUDIO] no media audio, module idle");
     }
@@ -61,12 +61,17 @@ bool AudioPlayer::Start()
         Serial.println("[AUDIO] idle, tasks not started");
         return true;
     }
+    if (!prepared_) {
+        Serial.println("[AUDIO] output armed, waiting for MP3");
+        return true;
+    }
     return startTasks();
 }
 
 bool AudioPlayer::startTasks()
 {
-    if (tasksRunning_) {
+    if (decodeTaskHandle_ && audioTaskHandle_) {
+        tasksRunning_ = true;
         return true;
     }
     if (!ready_ || !prepared_) {
@@ -115,15 +120,50 @@ bool AudioPlayer::startTasks()
 
 void AudioPlayer::stopTasks()
 {
-    if (audioTaskHandle_) {
-        vTaskDelete(audioTaskHandle_);
-        audioTaskHandle_ = nullptr;
+    if (!audioTaskHandle_ && !decodeTaskHandle_) {
+        tasksRunning_ = false;
+        return;
+    }
+
+    running_ = false;
+    if (i2sInstalled_) {
+        i2s_zero_dma_buffer(kAudioPort);
+    }
+
+    const uint32_t start = millis();
+    while ((audioTaskHandle_ || decodeTaskHandle_) && millis() - start < 750) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+
+    if (audioTaskHandle_ || decodeTaskHandle_) {
+        Serial.printf("[AUDIO] stop timeout audio=%d decode=%d\r\n",
+                      audioTaskHandle_ != nullptr,
+                      decodeTaskHandle_ != nullptr);
+    }
+}
+
+void AudioPlayer::stopDecodeTask()
+{
+    if (!decodeTaskHandle_) {
+        return;
+    }
+    running_ = false;
+    const uint32_t start = millis();
+    while (decodeTaskHandle_ && millis() - start < 750) {
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
     if (decodeTaskHandle_) {
-        vTaskDelete(decodeTaskHandle_);
-        decodeTaskHandle_ = nullptr;
+        Serial.println("[AUDIO] decode stop timeout");
     }
-    tasksRunning_ = false;
+    tasksRunning_ = audioTaskHandle_ != nullptr;
+}
+
+void AudioPlayer::flushAudioBuffers()
+{
+    psBuffer.audioRingReset();
+    if (i2sInstalled_) {
+        i2s_zero_dma_buffer(kAudioPort);
+    }
 }
 
 void AudioPlayer::Stop()
@@ -139,11 +179,15 @@ bool AudioPlayer::Control(const ModuleControl& control)
         if (!outputEnabled_) {
             beepSamplesRemaining_ = 0;
             stopTasks();
-            psBuffer.audioRingReset();
+            if (audioTaskHandle_ || decodeTaskHandle_) {
+                Serial.println("[AUDIO] output stop incomplete");
+                return true;
+            }
+            flushAudioBuffers();
         } else {
-            if (startTasks()) {
-                beep(1000);
-            } else {
+            if (!prepared_) {
+                Serial.println("[AUDIO] output armed, waiting for MP3");
+            } else if (!startTasks()) {
                 outputEnabled_ = false;
             }
         }
@@ -155,6 +199,135 @@ bool AudioPlayer::Control(const ModuleControl& control)
         return true;
     }
     return false;
+}
+
+bool AudioPlayer::playMp3File(const char* path, bool loop)
+{
+    if (!kAudioEnabled || !path || path[0] == '\0') {
+        return false;
+    }
+    stopTasks();
+    if (audioTaskHandle_ || decodeTaskHandle_) {
+        playbackFinished_ = true;
+        return false;
+    }
+    flushAudioBuffers();
+    if (!prepareMp3Path(path)) {
+        currentMp3Path_[0] = '\0';
+        prepared_ = false;
+        playbackFinished_ = true;
+        return false;
+    }
+    loopPlayback_ = loop;
+    musicPlaylistMode_ = false;
+    playbackFinished_ = false;
+    decodeFinished_ = false;
+    playbackPaused_ = false;
+    resumeByteOffset_ = 0;
+    audioByteOffset_ = 0;
+    if (outputEnabled_) {
+        return startTasks();
+    }
+    return true;
+}
+
+bool AudioPlayer::playMusic()
+{
+    if (musicCount_ == 0) {
+        Serial.printf("[MUSIC] no mp3 files in %s\r\n", kMusicDir);
+        return false;
+    }
+    stopTasks();
+    if (audioTaskHandle_ || decodeTaskHandle_) {
+        playbackFinished_ = true;
+        return false;
+    }
+    flushAudioBuffers();
+    musicPlaylistMode_ = true;
+    loopPlayback_ = false;
+    playbackFinished_ = false;
+    decodeFinished_ = false;
+    playbackPaused_ = false;
+    resumeByteOffset_ = 0;
+    audioByteOffset_ = 0;
+    if (!prepareMp3Path(musicFiles_[musicIndex_])) {
+        playbackFinished_ = true;
+        return false;
+    }
+    if (outputEnabled_) {
+        return startTasks();
+    }
+    return true;
+}
+
+bool AudioPlayer::nextMusic()
+{
+    return advanceMusic(1);
+}
+
+bool AudioPlayer::previousMusic()
+{
+    return advanceMusic(-1);
+}
+
+void AudioPlayer::setPlaybackPaused(bool paused)
+{
+    playbackPaused_ = paused;
+    Serial.printf("[AUDIO] playback %s\r\n", paused ? "paused" : "resumed");
+}
+
+bool AudioPlayer::copyCurrentMusicTitle(char* title, size_t titleSize) const
+{
+    if (!title || titleSize == 0 || musicCount_ == 0) {
+        return false;
+    }
+
+    const char* path = musicFiles_[musicIndex_ % musicCount_];
+    const char* filename = strrchr(path, '/');
+    filename = filename ? filename + 1 : path;
+
+    const char* song = filename;
+    const char* separator = strchr(filename, '-');
+    if (separator) {
+        song = separator + 1;
+        while (*song == ' ' || *song == '\t') {
+            ++song;
+        }
+    }
+
+    size_t length = strlen(song);
+    if (length >= 4 && strcasecmp(song + length - 4, ".mp3") == 0) {
+        length -= 4;
+    }
+    while (length > 0 && (song[length - 1] == ' ' || song[length - 1] == '\t')) {
+        --length;
+    }
+    length = min(length, titleSize - 1);
+    memcpy(title, song, length);
+    title[length] = '\0';
+    return length > 0;
+}
+
+void AudioPlayer::stopPlayback()
+{
+    stopTasks();
+    if (audioTaskHandle_ || decodeTaskHandle_) {
+        currentMp3Path_[0] = '\0';
+        prepared_ = false;
+        musicPlaylistMode_ = false;
+        playbackFinished_ = true;
+        decodeFinished_ = false;
+        return;
+    }
+    flushAudioBuffers();
+    currentMp3Path_[0] = '\0';
+    prepared_ = false;
+    musicPlaylistMode_ = false;
+    playbackFinished_ = true;
+    decodeFinished_ = false;
+    playbackPaused_ = false;
+    audioByteOffset_ = 0;
+    resumeByteOffset_ = 0;
 }
 
 bool AudioPlayer::Set(ModuleParam param, int32_t value)
@@ -386,13 +559,18 @@ bool AudioPlayer::prepareWav()
 
 bool AudioPlayer::prepareMp3()
 {
+    return prepareMp3Path(kMp3Path);
+}
+
+bool AudioPlayer::prepareMp3Path(const char* path)
+{
     if (!allocateDecodeBuffers()) {
         return false;
     }
 
-    File file = SD_MMC.open(kMp3Path, FILE_READ);
+    File file = SD_MMC.open(path, FILE_READ);
     if (!file) {
-        Serial.printf("[MP3] open failed: %s\r\n", kMp3Path);
+        Serial.printf("[MP3] open failed: %s\r\n", path);
         return false;
     }
     const int probeBytes = file.read(mp3InputBuffer_, min<size_t>(1024, kMp3InputBytes));
@@ -402,15 +580,84 @@ bool AudioPlayer::prepareMp3()
     }
     file.close();
     if (!looksLikeMp3) {
-        Serial.printf("[MP3] file does not look like MP3: %s\r\n", kMp3Path);
+        Serial.printf("[MP3] file does not look like MP3: %s\r\n", path);
         return false;
     }
     if (!allocateRing()) {
         return false;
     }
+    snprintf(currentMp3Path_, sizeof(currentMp3Path_), "%s", path);
     channels_ = 1;
     sampleRate_ = 44100;
-    Serial.printf("[MP3] OK %lu Hz, %u ch, probe skipped in setup\r\n", static_cast<unsigned long>(sampleRate_), channels_);
+    prepared_ = true;
+    playbackFinished_ = false;
+    decodeFinished_ = false;
+    Serial.printf("[MP3] OK %s %lu Hz, %u ch\r\n", currentMp3Path_, static_cast<unsigned long>(sampleRate_), channels_);
+    return true;
+}
+
+void AudioPlayer::scanMusic()
+{
+    musicCount_ = 0;
+    File dir = SD_MMC.open(kMusicDir);
+    if (!dir || !dir.isDirectory()) {
+        Serial.printf("[MUSIC] missing dir: %s\r\n", kMusicDir);
+        return;
+    }
+    while (musicCount_ < kMaxMediaFiles) {
+        File entry = dir.openNextFile();
+        if (!entry) break;
+        if (!entry.isDirectory() && endsWithIgnoreCase(entry.name(), ".mp3")) {
+            int pathLength = 0;
+            if (entry.name()[0] == '/') {
+                pathLength = snprintf(musicFiles_[musicCount_], kMaxPathLength, "%s", entry.name());
+            } else {
+                pathLength = snprintf(musicFiles_[musicCount_], kMaxPathLength, "%s/%s", kMusicDir, entry.name());
+            }
+            if (pathLength < 0 || static_cast<size_t>(pathLength) >= kMaxPathLength) {
+                Serial.printf("[MUSIC] path too long: %s\r\n", entry.name());
+            } else {
+                ++musicCount_;
+            }
+        }
+        entry.close();
+    }
+    dir.close();
+    Serial.printf("[MUSIC] %s count=%u\r\n", kMusicDir, static_cast<unsigned>(musicCount_));
+}
+
+bool AudioPlayer::advanceMusic(int8_t direction)
+{
+    if (musicCount_ == 0) {
+        return false;
+    }
+    const bool wasRunning = tasksRunning_;
+    if (wasRunning) {
+        stopTasks();
+        if (audioTaskHandle_ || decodeTaskHandle_) {
+            playbackFinished_ = true;
+            return false;
+        }
+    }
+    flushAudioBuffers();
+    if (direction < 0) {
+        musicIndex_ = (musicIndex_ + musicCount_ - 1) % musicCount_;
+    } else {
+        musicIndex_ = (musicIndex_ + 1) % musicCount_;
+    }
+    musicPlaylistMode_ = true;
+    loopPlayback_ = false;
+    playbackFinished_ = false;
+    decodeFinished_ = false;
+    resumeByteOffset_ = 0;
+    audioByteOffset_ = 0;
+    if (!prepareMp3Path(musicFiles_[musicIndex_])) {
+        playbackFinished_ = true;
+        return false;
+    }
+    if (outputEnabled_) {
+        return startTasks();
+    }
     return true;
 }
 
@@ -448,6 +695,10 @@ void AudioPlayer::fillBeep(uint8_t* buffer, size_t bytes)
 void AudioPlayer::audioTask()
 {
     while (running_) {
+        if (playbackPaused_) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         if (!ready_) {
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
@@ -455,7 +706,7 @@ void AudioPlayer::audioTask()
         if (!outputEnabled_) {
             memset(audioReadBuffer_, 0, kAudioReadBytes);
             size_t bytesWritten = 0;
-            i2s_write(kAudioPort, audioReadBuffer_, kAudioReadBytes, &bytesWritten, portMAX_DELAY);
+            i2s_write(kAudioPort, audioReadBuffer_, kAudioReadBytes, &bytesWritten, pdMS_TO_TICKS(20));
             continue;
         }
         const size_t bytesRead = psBuffer.audioRingRead(audioReadBuffer_, kAudioReadBytes);
@@ -473,7 +724,19 @@ void AudioPlayer::audioTask()
         }
         size_t bytesWritten = 0;
         if (channels_ == 2 && !playingBeep) {
-            i2s_write(kAudioPort, audioReadBuffer_, kAudioReadBytes, &bytesWritten, portMAX_DELAY);
+            const size_t stereoFrames = kAudioReadBytes / (2 * sizeof(int16_t));
+            const int16_t* in = reinterpret_cast<const int16_t*>(audioReadBuffer_);
+            for (size_t i = 0; i < stereoFrames; ++i) {
+                const int32_t mixed = static_cast<int32_t>(in[i * 2]) + in[i * 2 + 1];
+                const int16_t mono = static_cast<int16_t>(mixed / 2);
+                monoExpandBuffer_[i * 2] = mono;
+                monoExpandBuffer_[i * 2 + 1] = mono;
+            }
+            i2s_write(kAudioPort,
+                      monoExpandBuffer_,
+                      stereoFrames * 2 * sizeof(int16_t),
+                      &bytesWritten,
+                      pdMS_TO_TICKS(20));
         } else {
             const size_t samples = kAudioReadBytes / sizeof(int16_t);
             const int16_t* in = reinterpret_cast<const int16_t*>(audioReadBuffer_);
@@ -481,9 +744,16 @@ void AudioPlayer::audioTask()
                 monoExpandBuffer_[i * 2 + 0] = in[i];
                 monoExpandBuffer_[i * 2 + 1] = in[i];
             }
-            i2s_write(kAudioPort, monoExpandBuffer_, samples * 2 * sizeof(int16_t), &bytesWritten, portMAX_DELAY);
+            i2s_write(kAudioPort, monoExpandBuffer_, samples * 2 * sizeof(int16_t), &bytesWritten, pdMS_TO_TICKS(20));
+        }
+        if (decodeFinished_ && psBuffer.audioRingUsed() == 0) {
+            decodeFinished_ = false;
+            playbackFinished_ = true;
+            Serial.println("[AUDIO] playback drained");
         }
     }
+    audioTaskHandle_ = nullptr;
+    tasksRunning_ = decodeTaskHandle_ != nullptr;
     vTaskDelete(nullptr);
 }
 
@@ -534,16 +804,29 @@ void AudioPlayer::wavTask()
         file.close();
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+    decodeTaskHandle_ = nullptr;
+    tasksRunning_ = audioTaskHandle_ != nullptr;
     vTaskDelete(nullptr);
 }
 
 void AudioPlayer::mp3Task()
 {
+    bool exitTask = false;
     while (running_) {
-        File file = SD_MMC.open(kMp3Path, FILE_READ);
+        if (playbackPaused_) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        char path[kMaxPathLength] = {};
+        snprintf(path, sizeof(path), "%s", currentMp3Path_);
+        if (path[0] == '\0') {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        File file = SD_MMC.open(path, FILE_READ);
         if (!file) {
             ++sdReadRetries_;
-            Serial.println("[MP3] SD reopen failed");
+            Serial.printf("[MP3] SD reopen failed: %s\r\n", path);
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -555,6 +838,10 @@ void AudioPlayer::mp3Task()
         size_t buffered = 0;
         bool eof = false;
         while (running_ && ready_) {
+            if (playbackPaused_) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
             while (!eof && buffered < kMp3InputBytes / 2) {
                 const int got = file.read(mp3InputBuffer_ + buffered, kMp3InputBytes - buffered);
                 if (got <= 0) {
@@ -566,10 +853,25 @@ void AudioPlayer::mp3Task()
                 audioByteOffset_ = static_cast<uint32_t>(file.position() > buffered ? file.position() - buffered : file.position());
             }
             if (buffered == 0 && eof) {
-                file.seek(0);
-                mp3dec_init(&mp3StreamDecoder_);
-                eof = false;
-                continue;
+                if (musicPlaylistMode_ && musicCount_ > 0) {
+                    musicIndex_ = (musicIndex_ + 1) % musicCount_;
+                    snprintf(currentMp3Path_, sizeof(currentMp3Path_), "%s", musicFiles_[musicIndex_]);
+                    psBuffer.audioRingReset();
+                    Serial.printf("[MUSIC] next %s\r\n", currentMp3Path_);
+                    break;
+                }
+                if (loopPlayback_) {
+                    file.seek(0);
+                    mp3dec_init(&mp3StreamDecoder_);
+                    eof = false;
+                    continue;
+                }
+                decodeFinished_ = true;
+                currentMp3Path_[0] = '\0';
+                prepared_ = false;
+                Serial.printf("[MP3] decoded: %s\r\n", path);
+                exitTask = true;
+                break;
             }
             const size_t mp3PcmBytes = MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(mp3d_sample_t);
             if (psBuffer.audioRingFree() < mp3PcmBytes) {
@@ -609,8 +911,13 @@ void AudioPlayer::mp3Task()
             }
         }
         file.close();
+        if (exitTask) {
+            break;
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+    decodeTaskHandle_ = nullptr;
+    tasksRunning_ = audioTaskHandle_ != nullptr;
     vTaskDelete(nullptr);
 }
 

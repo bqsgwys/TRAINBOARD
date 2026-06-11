@@ -21,6 +21,7 @@ private:
     static void taskEntry(void* context);
     void task();
     bool loadRtcToSystem();
+    bool reconcileSystemWithRtc();
     bool syncToRtc();
     uint32_t nowEpoch() const;
     void loadNextNtpSync();

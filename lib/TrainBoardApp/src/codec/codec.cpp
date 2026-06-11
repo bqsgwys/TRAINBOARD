@@ -197,16 +197,6 @@ inline uint16_t jpegPixelToPanel565(uint32_t pixel)
     return static_cast<uint16_t>(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
 }
 
-inline uint16_t swapGreenBlue565(uint16_t color)
-{
-    const uint16_t r = color & 0xf800;
-    const uint16_t g = (color >> 5) & 0x003f;
-    const uint16_t b = color & 0x001f;
-    const uint16_t newG = static_cast<uint16_t>((b << 1) | (b >> 4));
-    const uint16_t newB = static_cast<uint16_t>(g >> 1);
-    return static_cast<uint16_t>(r | (newG << 5) | newB);
-}
-
 int Codec::jpegDraw(JPEGDRAW* draw)
 {
     if (draw->y >= kMatrixHeight || draw->x >= kMatrixWidth) {
@@ -225,13 +215,7 @@ int Codec::jpegDraw(JPEGDRAW* draw)
             }
         } else {
             const uint16_t* src = draw->pPixels + row * draw->iWidth;
-            if (kJpegSwapGreenBlue) {
-                for (int col = 0; col < copyWidth; ++col) {
-                    dst[col] = swapGreenBlue565(src[col]);
-                }
-            } else {
-                memcpy(dst, src, copyWidth * sizeof(uint16_t));
-            }
+            memcpy(dst, src, copyWidth * sizeof(uint16_t));
         }
     }
     return 1;
