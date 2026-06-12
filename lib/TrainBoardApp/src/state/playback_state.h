@@ -5,16 +5,14 @@
 namespace TrainBoardAppInternal {
 
 enum class StoredPlayMode : uint8_t {
-    Video = 0,
     Image = 1,
     MusicAlarm = 2,
 };
 
 struct PlaybackRecord {
     bool valid = false;
-    StoredPlayMode mode = StoredPlayMode::Video;
-    uint32_t videoIndex = 0;
-    uint32_t videoFrame = 0;
+    StoredPlayMode mode = StoredPlayMode::Image;
+    uint32_t imageDirectoryIndex = 0;
     uint32_t imageIndex = 0;
     uint32_t audioByteOffset = 0;
     bool slideshowEnabled = false;

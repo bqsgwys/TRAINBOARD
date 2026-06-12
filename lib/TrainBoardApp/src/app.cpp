@@ -12,7 +12,6 @@
 #include "log/log.h"
 #include "state/playback_state.h"
 #include "storage/storage.h"
-#include "video/video.h"
 
 namespace TrainBoardAppInternal {
 
@@ -20,9 +19,12 @@ TrainBoardApp trainBoardApp;
 
 namespace {
 void onMode() { trainBoardApp.switchMode(); }
+void onModeLong() { trainBoardApp.switchImageDirectory(); }
+void onModeHeld(bool held) { trainBoardApp.holdImageDirectorySwitch(held); }
 void onPrevious() { trainBoardApp.previous(); }
 void onNext() { trainBoardApp.next(); }
 void onPause() { trainBoardApp.togglePause(); }
+void onPauseDouble() { trainBoardApp.toggleSlideshow(); }
 void onAudioToggle() { trainBoardApp.toggleAudio(); }
 void onBrightnessDown() { trainBoardApp.brightnessDown(); }
 void onBrightnessUp() { trainBoardApp.brightnessUp(); }
@@ -54,9 +56,12 @@ void TrainBoardApp::Setup()
 
     buttonModule.setCallbacks({
         onMode,
+        onModeLong,
+        onModeHeld,
         onPrevious,
         onNext,
         onPause,
+        onPauseDouble,
         onAudioToggle,
         onBrightnessDown,
         onBrightnessUp,
@@ -64,7 +69,6 @@ void TrainBoardApp::Setup()
     imageSlider.setChangeCallback(onImageChanged);
 
     core.Register(audioPlayer);
-    core.Register(videoPlayer);
     core.Register(imageSlider);
     core.Register(musicAlarmModule);
     core.Register(clockModule);
@@ -104,10 +108,6 @@ void TrainBoardApp::Loop()
 void TrainBoardApp::activateInitialMode()
 {
     if (playbackRecord_.valid) {
-        if (playbackRecord_.mode == StoredPlayMode::Video && videoPlayer.hasFiles()) {
-            activateMode(PlayMode::Video);
-            return;
-        }
         if (playbackRecord_.mode == StoredPlayMode::Image && imageSlider.hasFiles()) {
             activateMode(PlayMode::Image);
             return;
@@ -118,26 +118,22 @@ void TrainBoardApp::activateInitialMode()
         }
     }
 
-    if (videoPlayer.hasFiles()) {
-        activateMode(PlayMode::Video);
-    } else if (imageSlider.hasFiles()) {
+    if (imageSlider.hasFiles()) {
         activateMode(PlayMode::Image);
     } else if (audioPlayer.hasMusic()) {
         activateMode(PlayMode::MusicAlarm);
     } else {
         Hub75Display::clear();
-        Serial.println("[PLAYBACK] no files in /videos, /images, or /music");
+        Serial.println("[PLAYBACK] no files in /images or /music");
     }
 }
 
 void TrainBoardApp::activateMode(PlayMode mode)
 {
     mode_ = mode;
-    videoPlayer.Control({ModuleCommand::ToggleMode, mode == PlayMode::Video ? 1U : 0U});
     imageSlider.Control({ModuleCommand::ToggleMode, mode == PlayMode::Image ? 1U : 0U});
     musicAlarmModule.Control({ModuleCommand::ToggleMode, mode == PlayMode::MusicAlarm ? 1U : 0U});
-    Serial.printf("[MODE] %s\r\n",
-                  mode == PlayMode::Video ? "video" : (mode == PlayMode::Image ? "image" : "music_alarm"));
+    Serial.printf("[MODE] %s\r\n", mode == PlayMode::Image ? "image" : "music_alarm");
     savePlaybackRecord(true);
 }
 
@@ -146,8 +142,7 @@ void TrainBoardApp::restorePlaybackRecord()
     if (!playbackRecord_.valid) {
         return;
     }
-    videoPlayer.setIndex(playbackRecord_.videoIndex);
-    videoPlayer.setFrameIndex(playbackRecord_.videoFrame);
+    imageSlider.setDirectoryIndex(playbackRecord_.imageDirectoryIndex);
     imageSlider.setIndex(playbackRecord_.imageIndex);
     imageSlider.Set(ModuleParam::Slideshow, playbackRecord_.slideshowEnabled ? 1 : 0);
     audioPlayer.setResumeByteOffset(playbackRecord_.audioByteOffset);
@@ -157,10 +152,8 @@ PlaybackRecord TrainBoardApp::makePlaybackRecord() const
 {
     PlaybackRecord record;
     record.valid = true;
-    record.mode = mode_ == PlayMode::Video ? StoredPlayMode::Video
-                                           : (mode_ == PlayMode::Image ? StoredPlayMode::Image : StoredPlayMode::MusicAlarm);
-    record.videoIndex = static_cast<uint32_t>(videoPlayer.currentIndex());
-    record.videoFrame = videoPlayer.currentFrame();
+    record.mode = mode_ == PlayMode::Image ? StoredPlayMode::Image : StoredPlayMode::MusicAlarm;
+    record.imageDirectoryIndex = static_cast<uint32_t>(imageSlider.currentDirectoryIndex());
     record.imageIndex = static_cast<uint32_t>(imageSlider.currentIndex());
     record.audioByteOffset = audioPlayer.currentByteOffset();
     record.slideshowEnabled = imageSlider.slideshowEnabled();
@@ -194,20 +187,30 @@ void TrainBoardApp::stateTask()
 void TrainBoardApp::switchMode()
 {
     paused_ = false;
-    if (mode_ == PlayMode::Video) {
+    if (mode_ == PlayMode::Image) {
+        if (audioPlayer.hasMusic()) {
+            activateMode(PlayMode::MusicAlarm);
+        }
+    } else if (imageSlider.hasFiles()) {
         activateMode(PlayMode::Image);
-    } else if (mode_ == PlayMode::Image) {
-        activateMode(PlayMode::MusicAlarm);
-    } else {
-        activateMode(PlayMode::Video);
     }
+}
+
+void TrainBoardApp::switchImageDirectory()
+{
+    if (mode_ != PlayMode::Image || !imageSlider.nextDirectory()) return;
+    Hub75Display::showDirectoryInitial(imageSlider.currentDirectoryInitial());
+    savePlaybackRecord(true);
+}
+
+void TrainBoardApp::holdImageDirectorySwitch(bool held)
+{
+    imageSlider.setDirectorySwitchHeld(held && mode_ == PlayMode::Image);
 }
 
 void TrainBoardApp::next()
 {
-    if (mode_ == PlayMode::Video) {
-        videoPlayer.Control({ModuleCommand::Next, 0});
-    } else if (mode_ == PlayMode::Image) {
+    if (mode_ == PlayMode::Image) {
         imageSlider.Control({ModuleCommand::Next, 0});
     } else {
         musicAlarmModule.Control({ModuleCommand::Next, 0});
@@ -217,9 +220,7 @@ void TrainBoardApp::next()
 
 void TrainBoardApp::previous()
 {
-    if (mode_ == PlayMode::Video) {
-        videoPlayer.Control({ModuleCommand::Previous, 0});
-    } else if (mode_ == PlayMode::Image) {
+    if (mode_ == PlayMode::Image) {
         imageSlider.Control({ModuleCommand::Previous, 0});
     } else {
         musicAlarmModule.Control({ModuleCommand::Previous, 0});
@@ -230,10 +231,9 @@ void TrainBoardApp::previous()
 void TrainBoardApp::togglePause()
 {
     paused_ = !paused_;
-    if (mode_ == PlayMode::Video) {
-        videoPlayer.Set(ModuleParam::Paused, paused_ ? 1 : 0);
-    } else if (mode_ == PlayMode::Image) {
+    if (mode_ == PlayMode::Image) {
         imageSlider.Set(ModuleParam::Paused, paused_ ? 1 : 0);
+        audioPlayer.setPlaybackPaused(paused_);
     } else {
         musicAlarmModule.Set(ModuleParam::Paused, paused_ ? 1 : 0);
     }
@@ -245,6 +245,9 @@ void TrainBoardApp::togglePause()
 void TrainBoardApp::toggleAudio()
 {
     audioPlayer.Control({ModuleCommand::ToggleOutput, 0});
+    if (mode_ == PlayMode::Image) {
+        imageSlider.handleAudioOutputChanged(audioPlayer.outputEnabled());
+    }
     Hub75Display::showStatusIcon(audioPlayer.outputEnabled() ? StatusIcon::AudioOn : StatusIcon::AudioOff);
     savePlaybackRecord(true);
 }

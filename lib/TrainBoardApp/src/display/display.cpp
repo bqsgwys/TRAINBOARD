@@ -14,6 +14,8 @@ uint8_t gBrightness = kBrightness;
 volatile bool gOverlayActive = false;
 volatile StatusIcon gOverlayIcon = StatusIcon::Play;
 volatile bool gOverlayTimezone = false;
+volatile bool gOverlayDirectoryInitial = false;
+volatile char gOverlayInitial = 'I';
 volatile int8_t gOverlayTimezoneHours = 8;
 volatile uint32_t gOverlayUntil = 0;
 uint16_t gBlack;
@@ -113,6 +115,17 @@ void drawTimezoneOffset()
     gDisplay->print(text);
 }
 
+void drawDirectoryInitial()
+{
+    if (!gDisplay) return;
+    gDisplay->fillRect(kIconX, kIconY, kIconSize, kIconSize, gBlack);
+    gDisplay->setTextWrap(false);
+    gDisplay->setTextSize(2);
+    gDisplay->setTextColor(gWhite);
+    gDisplay->setCursor(kIconX + 2, kIconY + 1);
+    gDisplay->print(static_cast<char>(gOverlayInitial));
+}
+
 void restoreIconArea()
 {
     if (!gDisplay || !gBaseFrame) return;
@@ -134,6 +147,7 @@ void overlayTask(void*)
                 restoreIconArea();
             } else {
                 if (gOverlayTimezone) drawTimezoneOffset();
+                else if (gOverlayDirectoryInitial) drawDirectoryInitial();
                 else drawIcon(gOverlayIcon);
             }
         }
@@ -205,6 +219,7 @@ void Hub75Display::clear()
     if (gBaseFrame) memset(gBaseFrame, 0, kMatrixWidth * kMatrixHeight * sizeof(uint16_t));
     if (gOverlayActive) {
         if (gOverlayTimezone) drawTimezoneOffset();
+        else if (gOverlayDirectoryInitial) drawDirectoryInitial();
         else drawIcon(gOverlayIcon);
     }
 }
@@ -215,6 +230,7 @@ void Hub75Display::drawFrame(const uint16_t* frame)
     gDisplay->drawRGBBitmap(0, 0, frame, kMatrixWidth, kMatrixHeight);
     if (gOverlayActive) {
         if (gOverlayTimezone) drawTimezoneOffset();
+        else if (gOverlayDirectoryInitial) drawDirectoryInitial();
         else drawIcon(gOverlayIcon);
     }
 }
@@ -227,6 +243,7 @@ void Hub75Display::drawRows(int16_t y, const uint16_t* rows, uint16_t rowCount)
     gDisplay->drawRGBBitmap(0, y, rows, kMatrixWidth, rowCount);
     if (gOverlayActive) {
         if (gOverlayTimezone) drawTimezoneOffset();
+        else if (gOverlayDirectoryInitial) drawDirectoryInitial();
         else drawIcon(gOverlayIcon);
     }
 }
@@ -246,16 +263,34 @@ void Hub75Display::showStatusIcon(StatusIcon icon)
 {
     if (!gDisplay) return;
     gOverlayTimezone = false;
+    gOverlayDirectoryInitial = false;
     gOverlayIcon = icon;
     gOverlayUntil = millis() + kIconDurationMs;
     gOverlayActive = true;
     drawIcon(icon);
+}
+void Hub75Display::showDirectoryInitial(char initial)
+{
+    if (!gDisplay) return;
+    if (initial >= 'a' && initial <= 'z') {
+        initial = static_cast<char>(initial - 'a' + 'A');
+    }
+    if (initial < 32 || initial > 126) {
+        initial = '?';
+    }
+    gOverlayInitial = initial;
+    gOverlayTimezone = false;
+    gOverlayDirectoryInitial = true;
+    gOverlayUntil = millis() + kIconDurationMs;
+    gOverlayActive = true;
+    drawDirectoryInitial();
 }
 void Hub75Display::showTimezoneOffset(int8_t offsetHours)
 {
     if (!gDisplay) return;
     gOverlayTimezoneHours = offsetHours;
     gOverlayTimezone = true;
+    gOverlayDirectoryInitial = false;
     gOverlayUntil = millis() + kIconDurationMs;
     gOverlayActive = true;
     drawTimezoneOffset();

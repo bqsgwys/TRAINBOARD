@@ -26,6 +26,7 @@ public:
     static void adjustBrightness(int16_t delta);
     static uint8_t brightness();
     static void showStatusIcon(StatusIcon icon);
+    static void showDirectoryInitial(char initial);
     static void showTimezoneOffset(int8_t offsetHours);
     static uint16_t black();
     static uint16_t red();

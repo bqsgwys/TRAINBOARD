@@ -6,12 +6,12 @@ Expected SD card layout:
 
 ```text
 /
-  videos/
-    video.mjpg
   images/
-    image_001.jpg
-    image_001.mp3
-    image_002.png
+    A/
+      image_001.jpg
+      image_001.mp3
+    B/
+      image_002.png
   music/
     alarm_001.mp3
 ```
@@ -19,36 +19,19 @@ Expected SD card layout:
 Runtime behavior:
 
 ```text
-/videos/*.mjpg            video mode MJPG playlist
-/videos/*.mjpeg           video mode MJPG playlist
-/videos/*.tbv             video mode raw RGB565 playlist
-/images/*.jpg             image mode playlist
-/images/*.jpeg            image mode playlist
-/images/*.png             image mode playlist
-/images/*.565             image mode raw RGB565 playlist
-/images/*.rgb565          image mode raw RGB565 playlist
-/images/*.tbv             image mode uses the first frame
-/images/<same-name>.mp3   optional image narration/audio, starts when that image is shown
+/images/<dir>/*.jpg             image mode playlist
+/images/<dir>/*.jpeg            image mode playlist
+/images/<dir>/*.png             image mode playlist
+/images/<dir>/*.565             image mode raw RGB565 playlist
+/images/<dir>/*.rgb565          image mode raw RGB565 playlist
+/images/<dir>/*.tbv             image mode uses the first frame
+/images/<dir>/<same-name>.mp3   optional image narration/audio
 /music/*.mp3              music alarm mode playlist
 ```
 
-Generate `video.mjpg` and an optional MP3 track:
-
-```powershell
-.\utils\make_tbv.ps1 -Input .\input.mp4 -VideoOut .\example_sd\videos\video.mjpg -AudioOut .\example_sd\example.mp3
-```
-
-Generate only video:
-
-```powershell
-.\utils\make_tbv.ps1 -Input .\input.mp4 -VideoOut .\example_sd\videos\video.mjpg -NoAudio
-```
-
-Generate legacy raw `video.tbv`:
-
-```powershell
-.\utils\make_tbv.ps1 -Input .\input.mp4 -Format tbv -VideoOut .\example_sd\videos\video.tbv
-```
+Long-press Mode while viewing images to switch subdirectories. The display briefly shows the selected directory's first letter.
+Image files placed directly in `/images` are ignored.
+Directory switching prefers an image with the same base filename as the current image, including its same-name MP3 when present.
 
 Image files should be `128x32`. JPG/PNG can be generated with:
 
@@ -64,7 +47,9 @@ images/
   station.mp3
 ```
 
-When slideshow mode reaches `station.jpg`, `station.mp3` plays if audio output is enabled. After the MP3 finishes, the firmware waits 3 seconds before moving to the next image.
+When slideshow mode reaches `station.jpg`, `station.mp3` plays if audio output is enabled. In automatic mode, the next image appears 3 seconds after the MP3 finishes.
+
+Subdirectory order is stored in `/images/list.txt`, one directory per line. Missing names are removed, while unlisted directories are sorted and appended automatically.
 
 Add music alarm tracks under `music/`:
 

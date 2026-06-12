@@ -12,9 +12,12 @@ enum class ButtonEvent { None, Short, Long };
 
 struct ButtonCallbacks {
     void (*onMode)() = nullptr;
+    void (*onModeLong)() = nullptr;
+    void (*onModeHeld)(bool held) = nullptr;
     void (*onPrevious)() = nullptr;
     void (*onNext)() = nullptr;
     void (*onPause)() = nullptr;
+    void (*onPauseDouble)() = nullptr;
     void (*onAudioToggle)() = nullptr;
     void (*onBrightnessDown)() = nullptr;
     void (*onBrightnessUp)() = nullptr;
@@ -49,6 +52,8 @@ private:
     ButtonCallbacks callbacks_;
     TaskHandle_t taskHandle_ = nullptr;
     int lastAdcValue_ = 0;
+    uint32_t pauseClickAt_ = 0;
+    bool pauseClickPending_ = false;
     volatile bool running_ = false;
 };
 

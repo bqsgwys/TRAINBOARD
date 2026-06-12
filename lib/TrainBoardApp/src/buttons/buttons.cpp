@@ -66,9 +66,15 @@ void ButtonModule::run()
 {
     ButtonKey key = ButtonKey::None;
     const ButtonEvent event = update(key);
+    const uint32_t now = millis();
+    if (pauseClickPending_ && now - pauseClickAt_ >= kDoubleClickMs) {
+        pauseClickPending_ = false;
+        if (callbacks_.onPause) callbacks_.onPause();
+    }
     if (event == ButtonEvent::None) return;
 
     if (event == ButtonEvent::Long && key == ButtonKey::Pause) {
+        pauseClickPending_ = false;
         if (callbacks_.onAudioToggle) callbacks_.onAudioToggle();
         return;
     }
@@ -80,12 +86,22 @@ void ButtonModule::run()
         if (callbacks_.onBrightnessUp) callbacks_.onBrightnessUp();
         return;
     }
+    if (event == ButtonEvent::Long && key == ButtonKey::Mode) {
+        if (callbacks_.onModeLong) callbacks_.onModeLong();
+        return;
+    }
     if (key == ButtonKey::Mode) {
         if (callbacks_.onMode) callbacks_.onMode();
     } else if (key == ButtonKey::Prev) {
         if (callbacks_.onPrevious) callbacks_.onPrevious();
     } else if (key == ButtonKey::Pause) {
-        if (callbacks_.onPause) callbacks_.onPause();
+        if (pauseClickPending_ && now - pauseClickAt_ < kDoubleClickMs) {
+            pauseClickPending_ = false;
+            if (callbacks_.onPauseDouble) callbacks_.onPauseDouble();
+        } else {
+            pauseClickPending_ = true;
+            pauseClickAt_ = now;
+        }
     } else if (key == ButtonKey::Next) {
         if (callbacks_.onNext) callbacks_.onNext();
     }
@@ -116,9 +132,15 @@ ButtonEvent ButtonModule::update(ButtonKey& keyOut)
         const ButtonKey old = state_.stable;
         state_.stable = raw;
         Serial.printf("[BTN] key=%s adc=%d\r\n", buttonKeyName(raw), lastAdcValue_);
+        if (old == ButtonKey::Mode && callbacks_.onModeHeld) {
+            callbacks_.onModeHeld(false);
+        }
         if (raw != ButtonKey::None) {
             state_.pressedAt = now;
             state_.longSent = false;
+            if (raw == ButtonKey::Mode && callbacks_.onModeHeld) {
+                callbacks_.onModeHeld(true);
+            }
         } else if (old != ButtonKey::None && !state_.longSent) {
             keyOut = old;
             return ButtonEvent::Short;

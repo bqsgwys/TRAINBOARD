@@ -23,6 +23,12 @@ public:
     size_t currentIndex() const { return index_; }
     bool slideshowEnabled() const { return slideshowEnabled_; }
     bool setIndex(size_t index);
+    bool setDirectoryIndex(size_t index);
+    bool nextDirectory();
+    void setDirectorySwitchHeld(bool held) { directorySwitchHeld_ = held; }
+    size_t currentDirectoryIndex() const { return directoryIndex_; }
+    char currentDirectoryInitial() const;
+    void handleAudioOutputChanged(bool enabled);
     void setChangeCallback(ChangeCallback callback) { changeCallback_ = callback; }
     void run();
     void preloadRun();
@@ -32,6 +38,14 @@ private:
     static void taskEntry(void* context);
     static void preloadTaskEntry(void* context);
     void scan();
+    bool scanDirectory(size_t directoryIndex);
+    bool addImageFile(const char* directory, const char* name);
+    bool directoryHasImages(const char* path);
+    void orderDirectories();
+    void writeDirectoryList();
+    static const char* pathName(const char* path);
+    size_t findImageByBaseName(const char* baseName) const;
+    bool currentImageBaseName(char* baseName, size_t baseNameSize) const;
     bool loadToBuffer(size_t index, uint16_t* target);
     void drawVerticalTransition(const uint16_t* fromFrame, const uint16_t* toFrame, int8_t direction);
     bool sameNameMp3Path(size_t index, char* path, size_t pathSize) const;
@@ -39,6 +53,9 @@ private:
     void previous();
 
     char files_[kMaxMediaFiles][kMaxPathLength] = {};
+    char directories_[kMaxImageDirectories][kMaxPathLength] = {};
+    size_t directoryCount_ = 0;
+    size_t directoryIndex_ = 0;
     size_t fileCount_ = 0;
     size_t index_ = 0;
     bool slideshowEnabled_ = true;
@@ -52,6 +69,7 @@ private:
     TaskHandle_t preloadTaskHandle_ = nullptr;
     volatile bool active_ = false;
     volatile bool paused_ = false;
+    volatile bool directorySwitchHeld_ = false;
     volatile bool running_ = false;
 };
 

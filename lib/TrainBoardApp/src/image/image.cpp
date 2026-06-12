@@ -15,6 +15,11 @@ ImageSlider imageSlider;
 
 namespace {
 constexpr uint32_t kImageAudioPostDelayMs = 3000;
+
+int compareNamesIgnoreCase(const char* left, const char* right)
+{
+    return strcasecmp(left, right);
+}
 }
 
 bool ImageSlider::Setup(ModuleContext& context)
@@ -141,40 +146,237 @@ void ImageSlider::preloadTaskEntry(void* context)
 
 void ImageSlider::scan()
 {
+    directoryCount_ = 0;
     fileCount_ = 0;
     File dir = SD_MMC.open(kImageDir);
     if (!dir || !dir.isDirectory()) {
         Serial.printf("[IMAGE] missing dir: %s\r\n", kImageDir);
         return;
     }
-    while (fileCount_ < kMaxMediaFiles) {
+    while (directoryCount_ < kMaxImageDirectories) {
         File entry = dir.openNextFile();
         if (!entry) break;
-        if (!entry.isDirectory()) {
+        if (entry.isDirectory()) {
             const char* name = entry.name();
-            if (endsWithIgnoreCase(name, ".565") ||
-                endsWithIgnoreCase(name, ".rgb565") ||
-                endsWithIgnoreCase(name, ".jpg") ||
-                endsWithIgnoreCase(name, ".jpeg") ||
-                endsWithIgnoreCase(name, ".png") ||
-                endsWithIgnoreCase(name, ".tbv")) {
-                int pathLength = 0;
-                if (name[0] == '/') {
-                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s", name);
-                } else {
-                    pathLength = snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", kImageDir, name);
-                }
-                if (pathLength < 0 || static_cast<size_t>(pathLength) >= kMaxPathLength) {
-                    Serial.printf("[IMAGE] path too long: %s\r\n", name);
-                } else {
-                    ++fileCount_;
-                }
+            char path[kMaxPathLength] = {};
+            const int pathLength = name[0] == '/'
+                                       ? snprintf(path, sizeof(path), "%s", name)
+                                       : snprintf(path, sizeof(path), "%s/%s", kImageDir, name);
+            if (pathLength >= 0 && static_cast<size_t>(pathLength) < sizeof(path) &&
+                directoryHasImages(path)) {
+                snprintf(directories_[directoryCount_++], kMaxPathLength, "%s", path);
             }
         }
         entry.close();
     }
     dir.close();
-    Serial.printf("[IMAGE] %s count=%u\r\n", kImageDir, static_cast<unsigned>(fileCount_));
+    orderDirectories();
+    if (directoryCount_ > 0) {
+        directoryIndex_ %= directoryCount_;
+        scanDirectory(directoryIndex_);
+    }
+    Serial.printf("[IMAGE] directories=%u\r\n", static_cast<unsigned>(directoryCount_));
+}
+
+const char* ImageSlider::pathName(const char* path)
+{
+    if (!path) return "";
+    const char* slash = strrchr(path, '/');
+    return slash && slash[1] != '\0' ? slash + 1 : path;
+}
+
+void ImageSlider::writeDirectoryList()
+{
+    SD_MMC.remove(kImageDirectoryListPath);
+    File list = SD_MMC.open(kImageDirectoryListPath, FILE_WRITE);
+    if (!list) {
+        Serial.printf("[IMAGE] list write failed: %s\r\n", kImageDirectoryListPath);
+        return;
+    }
+    for (size_t i = 0; i < directoryCount_; ++i) {
+        list.println(pathName(directories_[i]));
+    }
+    list.close();
+}
+
+void ImageSlider::orderDirectories()
+{
+    for (size_t i = 0; i < directoryCount_; ++i) {
+        for (size_t j = i + 1; j < directoryCount_; ++j) {
+            if (compareNamesIgnoreCase(pathName(directories_[i]), pathName(directories_[j])) > 0) {
+                char swap[kMaxPathLength] = {};
+                memcpy(swap, directories_[i], kMaxPathLength);
+                memcpy(directories_[i], directories_[j], kMaxPathLength);
+                memcpy(directories_[j], swap, kMaxPathLength);
+            }
+        }
+    }
+
+    char ordered[kMaxImageDirectories][kMaxPathLength] = {};
+    bool used[kMaxImageDirectories] = {};
+    size_t orderedCount = 0;
+    File list = SD_MMC.open(kImageDirectoryListPath, FILE_READ);
+    if (list) {
+        while (list.available() && orderedCount < directoryCount_) {
+            String line = list.readStringUntil('\n');
+            line.trim();
+            if (line.isEmpty()) continue;
+            const char* requested = pathName(line.c_str());
+            for (size_t i = 0; i < directoryCount_; ++i) {
+                if (!used[i] && strcasecmp(requested, pathName(directories_[i])) == 0) {
+                    memcpy(ordered[orderedCount++], directories_[i], kMaxPathLength);
+                    used[i] = true;
+                    break;
+                }
+            }
+        }
+        list.close();
+    }
+
+    for (size_t i = 0; i < directoryCount_; ++i) {
+        if (used[i]) continue;
+        memcpy(ordered[orderedCount++], directories_[i], kMaxPathLength);
+    }
+    memcpy(directories_, ordered, sizeof(ordered));
+    writeDirectoryList();
+}
+
+bool ImageSlider::directoryHasImages(const char* path)
+{
+    File dir = SD_MMC.open(path);
+    if (!dir || !dir.isDirectory()) return false;
+    while (true) {
+        File entry = dir.openNextFile();
+        if (!entry) break;
+        const char* name = entry.name();
+        const bool found = !entry.isDirectory() &&
+                           (endsWithIgnoreCase(name, ".565") ||
+                            endsWithIgnoreCase(name, ".rgb565") ||
+                            endsWithIgnoreCase(name, ".jpg") ||
+                            endsWithIgnoreCase(name, ".jpeg") ||
+                            endsWithIgnoreCase(name, ".png") ||
+                            endsWithIgnoreCase(name, ".tbv"));
+        entry.close();
+        if (found) {
+            dir.close();
+            return true;
+        }
+    }
+    dir.close();
+    return false;
+}
+
+bool ImageSlider::addImageFile(const char* directory, const char* name)
+{
+    if (fileCount_ >= kMaxMediaFiles) return false;
+    const int pathLength = name[0] == '/'
+                               ? snprintf(files_[fileCount_], kMaxPathLength, "%s", name)
+                               : snprintf(files_[fileCount_], kMaxPathLength, "%s/%s", directory, name);
+    if (pathLength < 0 || static_cast<size_t>(pathLength) >= kMaxPathLength) {
+        Serial.printf("[IMAGE] path too long: %s\r\n", name);
+        return false;
+    }
+    ++fileCount_;
+    return true;
+}
+
+bool ImageSlider::scanDirectory(size_t directoryIndex)
+{
+    if (directoryCount_ == 0) return false;
+    directoryIndex_ = directoryIndex % directoryCount_;
+    fileCount_ = 0;
+    index_ = 0;
+    preloadReady_ = false;
+    File dir = SD_MMC.open(directories_[directoryIndex_]);
+    if (!dir || !dir.isDirectory()) return false;
+    while (fileCount_ < kMaxMediaFiles) {
+        File entry = dir.openNextFile();
+        if (!entry) break;
+        const char* name = entry.name();
+        if (!entry.isDirectory() &&
+            (endsWithIgnoreCase(name, ".565") ||
+             endsWithIgnoreCase(name, ".rgb565") ||
+             endsWithIgnoreCase(name, ".jpg") ||
+             endsWithIgnoreCase(name, ".jpeg") ||
+             endsWithIgnoreCase(name, ".png") ||
+             endsWithIgnoreCase(name, ".tbv"))) {
+            addImageFile(directories_[directoryIndex_], name);
+        }
+        entry.close();
+    }
+    dir.close();
+    Serial.printf("[IMAGE] directory=%s count=%u\r\n",
+                  directories_[directoryIndex_],
+                  static_cast<unsigned>(fileCount_));
+    return fileCount_ > 0;
+}
+
+bool ImageSlider::setDirectoryIndex(size_t index)
+{
+    if (!scanDirectory(index)) return false;
+    if (active_) show(0, 1);
+    return true;
+}
+
+bool ImageSlider::nextDirectory()
+{
+    if (directoryCount_ < 2) return false;
+    char previousBaseName[kMaxPathLength] = {};
+    const bool hasPreviousName = currentImageBaseName(previousBaseName, sizeof(previousBaseName));
+    if (!scanDirectory(directoryIndex_ + 1)) return false;
+    const size_t nextIndex = hasPreviousName ? findImageByBaseName(previousBaseName) : 0;
+    index_ = nextIndex < fileCount_ ? nextIndex : 0;
+    if (active_) show(index_);
+    return true;
+}
+
+bool ImageSlider::currentImageBaseName(char* baseName, size_t baseNameSize) const
+{
+    if (!baseName || baseNameSize == 0 || fileCount_ == 0) return false;
+    const char* path = files_[index_ % fileCount_];
+    const char* name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    const char* dot = strrchr(name, '.');
+    const size_t length = dot && dot > name ? static_cast<size_t>(dot - name) : strlen(name);
+    if (length == 0 || length >= baseNameSize) return false;
+    memcpy(baseName, name, length);
+    baseName[length] = '\0';
+    return true;
+}
+
+size_t ImageSlider::findImageByBaseName(const char* baseName) const
+{
+    if (!baseName || baseName[0] == '\0') return fileCount_;
+    for (size_t i = 0; i < fileCount_; ++i) {
+        const char* path = files_[i];
+        const char* name = strrchr(path, '/');
+        name = name ? name + 1 : path;
+        const char* dot = strrchr(name, '.');
+        const size_t length = dot && dot > name ? static_cast<size_t>(dot - name) : strlen(name);
+        if (strlen(baseName) != length) continue;
+        bool matches = true;
+        for (size_t j = 0; j < length; ++j) {
+            char left = name[j];
+            char right = baseName[j];
+            if (left >= 'A' && left <= 'Z') left = static_cast<char>(left - 'A' + 'a');
+            if (right >= 'A' && right <= 'Z') right = static_cast<char>(right - 'A' + 'a');
+            if (left != right) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return i;
+    }
+    return fileCount_;
+}
+
+char ImageSlider::currentDirectoryInitial() const
+{
+    if (directoryCount_ == 0) return '?';
+    const char* path = directories_[directoryIndex_];
+    const char* name = strrchr(path, '/');
+    name = name && name[1] != '\0' ? name + 1 : path;
+    return name[0] == '\0' ? '?' : name[0];
 }
 
 void ImageSlider::preloadRun()
@@ -250,7 +452,12 @@ bool ImageSlider::show(size_t index, int8_t transitionDirection)
         Hub75Display::clear();
         return false;
     }
-    const bool animate = transitionDirection != 0 && psBuffer.transition() != nullptr;
+    char mp3Path[kMaxPathLength] = {};
+    const bool targetHasAudio = sameNameMp3Path(index, mp3Path, sizeof(mp3Path)) &&
+                                audioPlayer.outputEnabled();
+    const bool animate = transitionDirection != 0 &&
+                         !(targetHasAudio && !waitingForAudio_) &&
+                         psBuffer.transition() != nullptr;
     if (animate) {
         memcpy(psBuffer.transition(), psBuffer.frame(), kFrameBytes);
     }
@@ -270,10 +477,12 @@ bool ImageSlider::show(size_t index, int8_t transitionDirection)
     waitingForAudio_ = false;
     audioFinishedAt_ = 0;
     audioPlayer.stopPlayback();
-    char mp3Path[kMaxPathLength] = {};
-    if (sameNameMp3Path(index_, mp3Path, sizeof(mp3Path)) && audioPlayer.outputEnabled()) {
+    if (targetHasAudio) {
         Serial.printf("[IMAGE] audio %s\r\n", mp3Path);
         waitingForAudio_ = audioPlayer.playMp3File(mp3Path, false);
+        if (waitingForAudio_ && paused_) {
+            audioPlayer.setPlaybackPaused(true);
+        }
     }
     Serial.printf("[IMAGE] %s\r\n", files_[index_]);
     if (changeCallback_) {
@@ -312,9 +521,26 @@ bool ImageSlider::sameNameMp3Path(size_t index, char* path, size_t pathSize) con
     return false;
 }
 
+void ImageSlider::handleAudioOutputChanged(bool enabled)
+{
+    waitingForAudio_ = false;
+    audioFinishedAt_ = 0;
+    lastFrameAt_ = millis();
+    if (!enabled || !active_ || fileCount_ == 0) return;
+
+    char mp3Path[kMaxPathLength] = {};
+    if (!sameNameMp3Path(index_, mp3Path, sizeof(mp3Path))) return;
+
+    Serial.printf("[IMAGE] audio %s\r\n", mp3Path);
+    waitingForAudio_ = audioPlayer.playMp3File(mp3Path, false);
+    if (waitingForAudio_ && paused_) {
+        audioPlayer.setPlaybackPaused(true);
+    }
+}
+
 void ImageSlider::run()
 {
-    if (!active_ || paused_ || fileCount_ == 0) return;
+    if (!active_ || paused_ || directorySwitchHeld_ || fileCount_ == 0) return;
     const uint32_t now = millis();
     if (lastFrameAt_ == 0) {
         show(index_);
